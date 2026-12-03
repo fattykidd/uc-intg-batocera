@@ -1,8 +1,10 @@
 """
 Media player entity for the Batocera box.
 
-Shows whether the box is off, idle or playing, and what is playing, and
-turns it on and off. Pause, stop and the game browser come in later steps.
+Shows whether the box is off, idle, playing or paused, and what is playing.
+Turns the box on and off, stops games, and sends the in-game hotkeys: from
+the Remote's own buttons, and as simple commands to map to any button in an
+activity. The game browser comes in a later step.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -11,7 +13,7 @@ import logging
 from typing import Any
 
 import ucapi
-from const import DeviceConfig
+from const import DeviceConfig, Hotkey
 from device import BatoceraCommandError, BatoceraDevice
 from ucapi import EntityTypes, media_player
 from ucapi.media_player import Attributes, DeviceClasses
@@ -25,7 +27,45 @@ FEATURES = [
     media_player.Features.MEDIA_IMAGE_URL,
     media_player.Features.ON_OFF,
     media_player.Features.TOGGLE,
+    media_player.Features.PLAY_PAUSE,
+    media_player.Features.STOP,
+    media_player.Features.REWIND,
+    media_player.Features.FAST_FORWARD,
+    media_player.Features.MENU,
+    media_player.Features.COLOR_BUTTONS,
 ]
+
+BUTTON_HOTKEYS: dict[str, Hotkey] = {
+    media_player.Commands.PLAY_PAUSE: Hotkey.PAUSE,
+    media_player.Commands.MENU: Hotkey.MENU,
+    media_player.Commands.REWIND: Hotkey.REWIND,
+    media_player.Commands.FAST_FORWARD: Hotkey.FAST_FORWARD,
+    media_player.Commands.FUNCTION_RED: Hotkey.SAVE_STATE,
+    media_player.Commands.FUNCTION_GREEN: Hotkey.RESTORE_STATE,
+    media_player.Commands.FUNCTION_YELLOW: Hotkey.PREVIOUS_SLOT,
+    media_player.Commands.FUNCTION_BLUE: Hotkey.NEXT_SLOT,
+}
+"""The Remote's standard buttons and the in-game action each one sends."""
+
+SIMPLE_COMMAND_HOTKEYS: dict[str, Hotkey] = {
+    "PAUSE": Hotkey.PAUSE,
+    "EMULATOR_MENU": Hotkey.MENU,
+    "RESET": Hotkey.RESET,
+    "SAVE_STATE": Hotkey.SAVE_STATE,
+    "LOAD_STATE": Hotkey.RESTORE_STATE,
+    "NEXT_SLOT": Hotkey.NEXT_SLOT,
+    "PREVIOUS_SLOT": Hotkey.PREVIOUS_SLOT,
+    "REWIND": Hotkey.REWIND,
+    "FAST_FORWARD": Hotkey.FAST_FORWARD,
+    "INSERT_COIN": Hotkey.COIN,
+    "SCREENSHOT": Hotkey.SCREENSHOT,
+    "NEXT_DISC": Hotkey.NEXT_DISK,
+    "TOGGLE_BEZELS": Hotkey.BEZELS,
+}
+"""Named commands offered for mapping to any button in an activity."""
+
+STOP_GAME = "STOP_GAME"
+"""Simple command that quits the running game, like the stop button."""
 
 
 class BatoceraMediaPlayer(MediaPlayerEntity):
@@ -43,6 +83,7 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
             FEATURES,
             attributes={Attributes.STATE: device_instance.state},
             device_class=DeviceClasses.SET_TOP_BOX,
+            options={media_player.Options.SIMPLE_COMMANDS: [*SIMPLE_COMMAND_HOTKEYS, STOP_GAME]},
             cmd_handler=self.handle_command,
         )
         self.subscribe_to_device(device_instance)
@@ -72,6 +113,12 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
                         await device.power_on()
                     else:
                         await device.power_off()
+                case _ if cmd_id in (media_player.Commands.STOP, STOP_GAME):
+                    await device.stop_game()
+                case _ if cmd_id in BUTTON_HOTKEYS:
+                    await device.send_hotkey(BUTTON_HOTKEYS[cmd_id])
+                case _ if cmd_id in SIMPLE_COMMAND_HOTKEYS:
+                    await device.send_hotkey(SIMPLE_COMMAND_HOTKEYS[cmd_id])
                 case _:
                     _LOG.warning("Command %s is not supported yet", cmd_id)
                     return ucapi.StatusCodes.NOT_IMPLEMENTED

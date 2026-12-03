@@ -23,14 +23,17 @@ from const import (
     SLEEP_COMMAND,
     Availability,
     BoxState,
+    Command,
     DeviceConfig,
+    Hotkey,
     PowerOffMode,
     RequestError,
     RequestOp,
+    Switch,
     Topic,
 )
 from covers import cover_server
-from shell import BoxShellError, run_on_box
+from shell import BoxShell, BoxShellError
 from ucapi import StatusCodes, media_player
 from ucapi_framework import BaseConfigManager, PersistentConnectionDevice
 from ucapi_framework.helpers import MediaPlayerAttributes
@@ -65,6 +68,7 @@ class BoxStatus:
     emulator: str = ""
     started_at: str = ""
     game_id: str = ""
+    paused: bool = False
     network: dict[str, Any] = field(default_factory=dict)
     system_names: dict[str, str] = field(default_factory=dict)
     """Short system name to full name, from catalog/index."""
@@ -96,6 +100,7 @@ class BatoceraDevice(PersistentConnectionDevice):
         self._config: DeviceConfig = device_config
         self._exit_stack: AsyncExitStack | None = None
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._shell = BoxShell()
         self.status = BoxStatus()
 
     # =========================================================================
@@ -136,16 +141,21 @@ class BatoceraDevice(PersistentConnectionDevice):
             return media_player.States.OFF
         match status.state:
             case BoxState.PLAYING:
-                return media_player.States.PLAYING
+                return media_player.States.PAUSED if status.paused else media_player.States.PLAYING
             case BoxState.IDLE:
                 return media_player.States.ON
             case BoxState.OFF:
                 return media_player.States.OFF
         return media_player.States.UNKNOWN
 
+    @property
+    def in_game(self) -> bool:
+        """Tell whether a game is running, paused or not."""
+        return self.state in (media_player.States.PLAYING, media_player.States.PAUSED)
+
     def get_device_attributes(self, entity_id: str) -> MediaPlayerAttributes:
         """Return the media player's attributes; empty text clears a field."""
-        playing = self.state == media_player.States.PLAYING
+        playing = self.in_game
         return MediaPlayerAttributes(
             STATE=self.state,
             MEDIA_TITLE=self.status.game if playing else "",
@@ -174,16 +184,41 @@ class BatoceraDevice(PersistentConnectionDevice):
         if self._config.power_off_mode == PowerOffMode.SLEEP:
             if self._config.ssh_enabled:
                 await self._run_on_box(SLEEP_COMMAND)
+                await self._shell.close()
                 _LOG.info("[%s] Box is going to sleep", self.log_id)
                 return
             _LOG.warning("[%s] Sleep needs SSH, which is not set up: shutting down instead", self.log_id)
         await self._request(RequestOp.SHUTDOWN)
         _LOG.info("[%s] Box is shutting down", self.log_id)
 
+    async def stop_game(self) -> None:
+        """Quit the running game cleanly, through the helper."""
+        if not self.in_game:
+            raise BatoceraCommandError("No game is running", StatusCodes.CONFLICT)
+        client = self._connection
+        if client is None:
+            raise BatoceraCommandError("Not connected to the broker", StatusCodes.SERVICE_UNAVAILABLE)
+        try:
+            await client.publish(f"{self._config.base_topic}/{Topic.CMD}", Command.STOP, qos=1)
+        except aiomqtt.MqttError as err:
+            raise BatoceraCommandError(f"Could not send stop: {err}", StatusCodes.SERVICE_UNAVAILABLE) from err
+        _LOG.info("[%s] Stopping the game", self.log_id)
+
+    async def send_hotkey(self, hotkey: Hotkey) -> None:
+        """Send an in-game action, such as pause or save state, over SSH."""
+        if not self.in_game:
+            raise BatoceraCommandError("No game is running", StatusCodes.CONFLICT)
+        if not self._config.ssh_enabled:
+            raise BatoceraCommandError(
+                "In-game controls need SSH, which is not set up", StatusCodes.SERVICE_UNAVAILABLE
+            )
+        await self._run_on_box(hotkey.shell_command)
+        _LOG.info("[%s] Sent %s", self.log_id, hotkey)
+
     async def _run_on_box(self, command: str) -> str:
         """Run a command on the box over SSH."""
         try:
-            return await run_on_box(self._config, command)
+            return await self._shell.run(self._config, command)
         except BoxShellError as err:
             status = StatusCodes.UNAUTHORIZED if err.login_refused else StatusCodes.SERVICE_UNAVAILABLE
             raise BatoceraCommandError(str(err), status) from err
@@ -260,7 +295,8 @@ class BatoceraDevice(PersistentConnectionDevice):
             self._handle_message(str(message.topic), message.payload)
 
     async def close_connection(self) -> None:
-        """Leave the broker cleanly."""
+        """Leave the broker cleanly, and close any SSH connection to the box."""
+        await self._shell.close()
         if self._exit_stack is not None:
             stack, self._exit_stack = self._exit_stack, None
             try:
@@ -315,6 +351,8 @@ class BatoceraDevice(PersistentConnectionDevice):
                 status.started_at = text
             case Topic.GAME_ID:
                 status.game_id = text
+            case Topic.PAUSED:
+                status.paused = text == Switch.ON
             case Topic.NETWORK:
                 status.network = _json_object(text)
             case Topic.CATALOG_INDEX:

@@ -36,6 +36,10 @@ disk is half-written.
 """
 
 
+SSH_KEEPALIVE = 15
+"""Seconds between SSH keepalives, so a box that went to sleep is noticed."""
+
+
 class PowerOffMode(StrEnum):
     """What the power button does when the box is on."""
 
@@ -110,6 +114,7 @@ class Topic(StrEnum):
     CATALOG_INDEX = "catalog/index"
     CATALOG_SYSTEM = "catalog/system"
     CATALOG_LOGO = "catalog/logo"
+    PAUSED = "paused"
     CMD = "cmd"
     REQ = "req"
     RESP = "resp"
@@ -128,6 +133,41 @@ class Availability(StrEnum):
 
     ONLINE = "online"
     OFFLINE = "offline"
+
+
+class Switch(StrEnum):
+    """Values of on/off topics such as paused."""
+
+    ON = "ON"
+    OFF = "OFF"
+
+
+class Hotkey(StrEnum):
+    """
+    In-game actions sent with Batocera's hotkeygen --send.
+
+    The same actions as the controller's hotkey combos; names from Batocera's
+    hotkeygen default_mapping.conf.
+    """
+
+    PAUSE = "pause"
+    MENU = "menu"
+    RESET = "reset"
+    SAVE_STATE = "save_state"
+    RESTORE_STATE = "restore_state"
+    NEXT_SLOT = "next_slot"
+    PREVIOUS_SLOT = "previous_slot"
+    REWIND = "rewind"
+    FAST_FORWARD = "fastforward"
+    COIN = "coin"
+    SCREENSHOT = "screenshot"
+    NEXT_DISK = "next_disk"
+    BEZELS = "bezels"
+
+    @property
+    def shell_command(self) -> str:
+        """Return the command that sends this action on the box."""
+        return f"hotkeygen --send {self.value}"
 
 
 class Command(StrEnum):

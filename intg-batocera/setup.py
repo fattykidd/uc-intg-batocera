@@ -23,7 +23,7 @@ from const import (
     PowerOffMode,
     Topic,
 )
-from shell import BoxShellError, run_on_box
+from shell import BoxShell, BoxShellError
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError
 from ucapi_framework import BaseSetupFlow
 
@@ -152,13 +152,16 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
         _LOG.info("Found box %s, currently %s", config.base_topic, availability)
 
         if config.ssh_enabled:
+            shell = BoxShell()
             try:
-                await run_on_box(config, "true")
+                await shell.run(config, "true")
             except BoxShellError as err:
                 _LOG.error("%s", err)
                 if err.login_refused:
                     return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
                 return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
+            finally:
+                await shell.close()
             _LOG.info("SSH login to %s works", config.box_host)
         elif config.power_off_mode == PowerOffMode.SLEEP:
             _LOG.warning("Sleep needs SSH, which was left empty: the power button will shut down instead")

@@ -1,8 +1,10 @@
 """
 Commands run on the Batocera box over SSH.
 
-Used for what the MQTT helper cannot do, such as sleep. Each command opens its
-own short connection, so nothing is left open while the box sleeps.
+Used for what the MQTT helper cannot do: sleep, and the in-game hotkeys. The
+connection is opened on first use and kept, so a button press costs one
+command rather than a whole login. A connection that went stale, such as
+after the box slept, is noticed and reopened once.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -11,7 +13,7 @@ import asyncio
 import logging
 
 import asyncssh
-from const import SSH_TIMEOUT, DeviceConfig
+from const import SSH_KEEPALIVE, SSH_TIMEOUT, DeviceConfig
 
 _LOG = logging.getLogger(__name__)
 
@@ -25,32 +27,79 @@ class BoxShellError(Exception):
         self.login_refused = login_refused
 
 
-async def run_on_box(config: DeviceConfig, command: str) -> str:
-    """
-    Run one command on the box and return what it printed.
+class BoxShell:
+    """One kept-open SSH connection to a box, shared by every command."""
 
-    The box's host key is not checked: Batocera creates a new one on every
-    reinstall, and the connection only ever goes to an address on your own
-    network that you typed in during setup.
+    def __init__(self) -> None:
+        """Nothing is opened until the first command."""
+        self._connection: asyncssh.SSHClientConnection | None = None
+        self._login: tuple[str, str, str] | None = None
+        self._lock = asyncio.Lock()
 
-    :raises BoxShellError: the box cannot be reached, refuses the login, or
-        the command fails
-    """
-    try:
+    async def run(self, config: DeviceConfig, command: str) -> str:
+        """
+        Run one command on the box and return what it printed.
+
+        Takes the config on every call, so a changed address or password from
+        a new setup is picked up: the old connection is closed and a new one
+        opened with the new login.
+
+        :raises BoxShellError: the box cannot be reached, refuses the login, or
+            the command fails
+        """
+        login = (config.box_host, config.ssh_username, config.ssh_password)
+        async with self._lock:
+            if login != self._login:
+                await self._close_connection()
+                self._login = login
+            for attempt in (1, 2):
+                try:
+                    return await self._run_once(config, command)
+                except (asyncssh.PermissionDenied, asyncssh.ProcessError) as err:
+                    raise _error(config, command, err) from err
+                except (OSError, asyncssh.Error, TimeoutError) as err:
+                    await self._close_connection()
+                    if attempt == 2:
+                        raise _error(config, command, err) from err
+                    _LOG.debug("SSH connection to %s went stale (%s), reconnecting", config.box_host, err)
+        raise BoxShellError(f"Could not run on the box: {command}")
+
+    async def close(self) -> None:
+        """Close the connection, if one is open."""
+        async with self._lock:
+            await self._close_connection()
+
+    async def _run_once(self, config: DeviceConfig, command: str) -> str:
+        """Run a command on the current connection, opening one if needed."""
         async with asyncio.timeout(SSH_TIMEOUT):
-            async with asyncssh.connect(
-                config.box_host,
-                username=config.ssh_username,
-                password=config.ssh_password,
-                known_hosts=None,
-            ) as connection:
-                result = await connection.run(command, check=True)
-    except asyncssh.PermissionDenied as err:
-        raise BoxShellError(f"Box {config.box_host} refused the SSH login", login_refused=True) from err
-    except asyncssh.ProcessError as err:
-        raise BoxShellError(f"Command failed on the box (exit {err.exit_status}): {command}") from err
-    except (OSError, asyncssh.Error, TimeoutError) as err:
-        raise BoxShellError(f"Could not reach box {config.box_host} over SSH: {err}") from err
+            if self._connection is None:
+                self._connection = await asyncssh.connect(
+                    config.box_host,
+                    username=config.ssh_username,
+                    password=config.ssh_password,
+                    known_hosts=None,
+                    keepalive_interval=SSH_KEEPALIVE,
+                )
+            result = await self._connection.run(command, check=True)
+        _LOG.debug("Ran on %s: %s", config.box_host, command)
+        return str(result.stdout or "")
 
-    _LOG.debug("Ran on %s: %s", config.box_host, command)
-    return str(result.stdout or "")
+    async def _close_connection(self) -> None:
+        """Close the connection without taking the lock."""
+        if self._connection is not None:
+            connection, self._connection = self._connection, None
+            connection.close()
+            try:
+                async with asyncio.timeout(SSH_TIMEOUT):
+                    await connection.wait_closed()
+            except (OSError, asyncssh.Error, TimeoutError):
+                pass
+
+
+def _error(config: DeviceConfig, command: str, err: Exception) -> BoxShellError:
+    """Turn an SSH failure into a BoxShellError that says what went wrong."""
+    if isinstance(err, asyncssh.PermissionDenied):
+        return BoxShellError(f"Box {config.box_host} refused the SSH login", login_refused=True)
+    if isinstance(err, asyncssh.ProcessError):
+        return BoxShellError(f"Command failed on the box (exit {err.exit_status}): {command}")
+    return BoxShellError(f"Could not reach box {config.box_host} over SSH: {err}")
