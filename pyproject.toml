@@ -25,6 +25,7 @@ dependencies = [
     # TODO: Add your device-specific library here
     # "your-device-library==1.0.0",
     "aiomqtt>=2.5.1",
+    "aiohttp>=3.14.5",
 ]
 
 [dependency-groups]

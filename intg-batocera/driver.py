@@ -12,12 +12,13 @@ import logging
 import os
 
 from const import DeviceConfig
+from covers import cover_server
 from device import BatoceraDevice
 from media_player import BatoceraMediaPlayer
 from setup import BatoceraSetupFlow
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
-LOGGERS = ("driver", "device", "media_player", "setup")
+LOGGERS = ("driver", "device", "media_player", "setup", "covers")
 
 
 async def main() -> None:
@@ -39,6 +40,8 @@ async def main() -> None:
         config_class=DeviceConfig,
     )
     await driver.register_all_device_instances()
+
+    await cover_server.start()
 
     setup_handler = BatoceraSetupFlow.create_handler(driver)
     await driver.api.init("driver.json", setup_handler)

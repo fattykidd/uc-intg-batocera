@@ -17,6 +17,7 @@ from typing import Any
 
 import aiomqtt
 from const import Availability, BoxState, DeviceConfig, Topic
+from covers import cover_server
 from ucapi import media_player
 from ucapi_framework import BaseConfigManager, PersistentConnectionDevice
 from ucapi_framework.helpers import MediaPlayerAttributes
@@ -41,7 +42,6 @@ class BoxStatus:
     emulator: str = ""
     started_at: str = ""
     game_id: str = ""
-    cover: bytes = b""
     network: dict[str, Any] = field(default_factory=dict)
     system_names: dict[str, str] = field(default_factory=dict)
     """Short system name to full name, from catalog/index."""
@@ -126,6 +126,7 @@ class BatoceraDevice(PersistentConnectionDevice):
             STATE=self.state,
             MEDIA_TITLE=self.status.game if playing else "",
             MEDIA_ARTIST=self.status.system_full_name if playing else "",
+            MEDIA_IMAGE_URL=cover_server.now_playing_url(self.identifier, self._config.broker_host) if playing else "",
         )
 
     # =========================================================================
@@ -183,7 +184,7 @@ class BatoceraDevice(PersistentConnectionDevice):
         raw = payload if isinstance(payload, (bytes, bytearray)) else b""
 
         if subtopic == Topic.COVER:
-            self.status.cover = bytes(raw)
+            cover_server.set_now_playing(self.identifier, bytes(raw))
             _LOG.debug("[%s] cover: %d bytes", self.log_id, len(raw))
         elif subtopic.startswith((f"{Topic.CATALOG_SYSTEM}/", f"{Topic.CATALOG_LOGO}/")):
             _LOG.debug("[%s] %s: %d bytes", self.log_id, subtopic, len(raw))

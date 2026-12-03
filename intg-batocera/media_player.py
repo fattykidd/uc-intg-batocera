@@ -22,6 +22,7 @@ _LOG = logging.getLogger(__name__)
 FEATURES = [
     media_player.Features.MEDIA_TITLE,
     media_player.Features.MEDIA_ARTIST,
+    media_player.Features.MEDIA_IMAGE_URL,
 ]
 
 
