@@ -185,7 +185,7 @@ class BatoceraDevice(PersistentConnectionDevice):
         if subtopic == Topic.COVER:
             self.status.cover = bytes(raw)
             _LOG.debug("[%s] cover: %d bytes", self.log_id, len(raw))
-        elif subtopic.startswith(f"{Topic.CATALOG_SYSTEM}/"):
+        elif subtopic.startswith((f"{Topic.CATALOG_SYSTEM}/", f"{Topic.CATALOG_LOGO}/")):
             _LOG.debug("[%s] %s: %d bytes", self.log_id, subtopic, len(raw))
             return
         else:

@@ -69,6 +69,7 @@ class Topic(StrEnum):
     NETWORK = "network"
     CATALOG_INDEX = "catalog/index"
     CATALOG_SYSTEM = "catalog/system"
+    CATALOG_LOGO = "catalog/logo"
     CMD = "cmd"
     REQ = "req"
     RESP = "resp"
