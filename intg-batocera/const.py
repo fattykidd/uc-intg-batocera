@@ -15,9 +15,32 @@ DEFAULT_MQTT_PORT = 1883
 DEFAULT_TOPIC_PREFIX = "batocera"
 DEFAULT_DEVICE_NAME = "batocera"
 DEFAULT_COVER_HTTP_PORT = 9082
+DEFAULT_SSH_USERNAME = "root"
 
 REQUEST_TIMEOUT = 10.0
 """Seconds to wait for the box to answer a request on resp/<id>."""
+
+SSH_TIMEOUT = 10.0
+"""Seconds allowed for an SSH command on the box, connecting included."""
+
+WOL_PORT = 9
+"""UDP port for Wake-on-LAN magic packets."""
+
+SLEEP_COMMAND = "sync && nohup sh -c 'sleep 1; sync; pm-suspend' >/dev/null 2>&1 &"
+"""
+Puts the box to sleep a second after the SSH session has returned.
+
+Everything waiting to be written goes to disk first, twice over, so a box that
+loses power while asleep starts up like one that was shut down: nothing on its
+disk is half-written.
+"""
+
+
+class PowerOffMode(StrEnum):
+    """What the power button does when the box is on."""
+
+    SHUTDOWN = "shutdown"
+    SLEEP = "sleep"
 
 
 @dataclass
@@ -47,6 +70,23 @@ class DeviceConfig:
 
     topic_prefix: str = DEFAULT_TOPIC_PREFIX
     """The box's topic_prefix= value; batocera unless changed."""
+
+    box_host: str = ""
+    """The box's IP address or host name, for SSH; the helper does not report it."""
+
+    ssh_username: str = DEFAULT_SSH_USERNAME
+    """SSH user on the box; Batocera uses root."""
+
+    ssh_password: str = ""
+    """SSH password; empty turns off everything that needs SSH."""
+
+    power_off_mode: str = PowerOffMode.SHUTDOWN
+    """What the power button does: shut down, or sleep (needs SSH)."""
+
+    @property
+    def ssh_enabled(self) -> bool:
+        """Tell whether SSH to the box is set up."""
+        return bool(self.box_host and self.ssh_password)
 
     @property
     def base_topic(self) -> str:

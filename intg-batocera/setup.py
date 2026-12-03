@@ -1,9 +1,10 @@
 """
 Setup flow for the Batocera integration.
 
-Asks for the MQTT broker and the box's device name, then checks two things
-before saving: that the broker accepts the login, and that the ha-batocera
-helper has published the box's availability there.
+Asks for the MQTT broker and the box's device name, and optionally for SSH
+access to the box. Before saving it checks that the broker accepts the login,
+that the ha-batocera helper has published the box's availability there, and,
+when SSH is filled in, that the box accepts the SSH login.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -16,10 +17,13 @@ import aiomqtt
 from const import (
     DEFAULT_DEVICE_NAME,
     DEFAULT_MQTT_PORT,
+    DEFAULT_SSH_USERNAME,
     DEFAULT_TOPIC_PREFIX,
     DeviceConfig,
+    PowerOffMode,
     Topic,
 )
+from shell import BoxShellError, run_on_box
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError
 from ucapi_framework import BaseSetupFlow
 
@@ -90,43 +94,109 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
                     "label": {"en": "Topic prefix (leave as is unless changed on the box)"},
                     "field": {"text": {"value": DEFAULT_TOPIC_PREFIX}},
                 },
+                {
+                    "id": "ssh_info",
+                    "label": {"en": "SSH (optional)"},
+                    "field": {
+                        "label": {
+                            "value": {
+                                "en": (
+                                    "Fill these in to let the power button put the box to sleep. "
+                                    "Leave the password empty to skip SSH."
+                                )
+                            }
+                        }
+                    },
+                },
+                {
+                    "id": "box_host",
+                    "label": {"en": "Box address"},
+                    "field": {"text": {"value": ""}},
+                },
+                {
+                    "id": "ssh_username",
+                    "label": {"en": "SSH user name"},
+                    "field": {"text": {"value": DEFAULT_SSH_USERNAME}},
+                },
+                {
+                    "id": "ssh_password",
+                    "label": {"en": "SSH password (Batocera's default is linux)"},
+                    "field": {"password": {"value": ""}},
+                },
+                {
+                    "id": "power_off_mode",
+                    "label": {"en": "Power button turns the box"},
+                    "field": {
+                        "dropdown": {
+                            "value": PowerOffMode.SHUTDOWN,
+                            "items": [
+                                {"id": PowerOffMode.SHUTDOWN, "label": {"en": "Off (shut down)"}},
+                                {"id": PowerOffMode.SLEEP, "label": {"en": "To sleep (needs SSH)"}},
+                            ],
+                        }
+                    },
+                },
             ],
         )
 
     async def query_device(self, input_values: dict[str, Any]) -> DeviceConfig | SetupError | RequestUserInput:
-        """Check the entered details against the broker and return the config."""
-        broker_host = _text(input_values, "broker_host")
-        device_name = _text(input_values, "device_name") or DEFAULT_DEVICE_NAME
-        topic_prefix = _text(input_values, "topic_prefix") or DEFAULT_TOPIC_PREFIX
-
-        try:
-            broker_port = int(input_values.get("broker_port", DEFAULT_MQTT_PORT))
-        except (TypeError, ValueError):
-            _LOG.warning("Broker port is not a number, showing the form again")
+        """Check the entered details and return the config to save."""
+        config = _config_from_input(input_values)
+        if config is None:
             return self.get_manual_entry_form()
-
-        if not broker_host:
-            _LOG.warning("Broker address is required, showing the form again")
-            return self.get_manual_entry_form()
-
-        config = DeviceConfig(
-            identifier=f"{topic_prefix}_{device_name}",
-            name=_text(input_values, "name") or "Batocera",
-            broker_host=broker_host,
-            broker_port=broker_port,
-            broker_username=_text(input_values, "broker_username"),
-            broker_password=str(input_values.get("broker_password", "")),
-            device_name=device_name,
-            topic_prefix=topic_prefix,
-        )
 
         try:
             availability = await _read_availability(config)
         except (aiomqtt.MqttError, TimeoutError) as err:
             return _setup_error(config, err)
-
         _LOG.info("Found box %s, currently %s", config.base_topic, availability)
+
+        if config.ssh_enabled:
+            try:
+                await run_on_box(config, "true")
+            except BoxShellError as err:
+                _LOG.error("%s", err)
+                if err.login_refused:
+                    return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
+                return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
+            _LOG.info("SSH login to %s works", config.box_host)
+        elif config.power_off_mode == PowerOffMode.SLEEP:
+            _LOG.warning("Sleep needs SSH, which was left empty: the power button will shut down instead")
+            config.power_off_mode = PowerOffMode.SHUTDOWN
+
         return config
+
+
+def _config_from_input(input_values: dict[str, Any]) -> DeviceConfig | None:
+    """Build the config from the form, or return None when something required is missing."""
+    try:
+        broker_port = int(input_values.get("broker_port", DEFAULT_MQTT_PORT))
+    except (TypeError, ValueError):
+        _LOG.warning("Broker port is not a number, showing the form again")
+        return None
+
+    broker_host = _text(input_values, "broker_host")
+    if not broker_host:
+        _LOG.warning("Broker address is required, showing the form again")
+        return None
+
+    device_name = _text(input_values, "device_name") or DEFAULT_DEVICE_NAME
+    topic_prefix = _text(input_values, "topic_prefix") or DEFAULT_TOPIC_PREFIX
+    power_off_mode = _text(input_values, "power_off_mode")
+    return DeviceConfig(
+        identifier=f"{topic_prefix}_{device_name}",
+        name=_text(input_values, "name") or "Batocera",
+        broker_host=broker_host,
+        broker_port=broker_port,
+        broker_username=_text(input_values, "broker_username"),
+        broker_password=str(input_values.get("broker_password", "")),
+        device_name=device_name,
+        topic_prefix=topic_prefix,
+        box_host=_text(input_values, "box_host"),
+        ssh_username=_text(input_values, "ssh_username") or DEFAULT_SSH_USERNAME,
+        ssh_password=str(input_values.get("ssh_password", "")),
+        power_off_mode=PowerOffMode.SLEEP if power_off_mode == PowerOffMode.SLEEP else PowerOffMode.SHUTDOWN,
+    )
 
 
 def _setup_error(config: DeviceConfig, err: Exception) -> SetupError:

@@ -8,19 +8,33 @@ helper's retained messages into the state the entities show.
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
 
+import asyncio
 import json
 import logging
+import secrets
 from asyncio import AbstractEventLoop
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
 import aiomqtt
-from const import Availability, BoxState, DeviceConfig, Topic
+from const import (
+    REQUEST_TIMEOUT,
+    SLEEP_COMMAND,
+    Availability,
+    BoxState,
+    DeviceConfig,
+    PowerOffMode,
+    RequestError,
+    RequestOp,
+    Topic,
+)
 from covers import cover_server
-from ucapi import media_player
+from shell import BoxShellError, run_on_box
+from ucapi import StatusCodes, media_player
 from ucapi_framework import BaseConfigManager, PersistentConnectionDevice
 from ucapi_framework.helpers import MediaPlayerAttributes
+from wol import send_magic_packet
 
 _LOG = logging.getLogger(__name__)
 
@@ -29,6 +43,15 @@ KEEPALIVE = 30
 
 BACKOFF_MAX = 60.0
 """Longest wait, in seconds, between reconnection attempts."""
+
+
+class BatoceraCommandError(Exception):
+    """A command could not be carried out; status is what the Remote is told."""
+
+    def __init__(self, message: str, status: StatusCodes) -> None:
+        """Keep the status code for the Remote."""
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -72,6 +95,7 @@ class BatoceraDevice(PersistentConnectionDevice):
         )
         self._config: DeviceConfig = device_config
         self._exit_stack: AsyncExitStack | None = None
+        self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.status = BoxStatus()
 
     # =========================================================================
@@ -128,6 +152,79 @@ class BatoceraDevice(PersistentConnectionDevice):
             MEDIA_ARTIST=self.status.system_full_name if playing else "",
             MEDIA_IMAGE_URL=cover_server.now_playing_url(self.identifier, self._config.broker_host) if playing else "",
         )
+
+    # =========================================================================
+    # Commands
+    # =========================================================================
+
+    async def power_on(self) -> None:
+        """Wake the box with a Wake-on-LAN packet to the network card it reported."""
+        mac = str(self.status.network.get("mac", ""))
+        broadcast = str(self.status.network.get("broadcast", ""))
+        if not mac or not broadcast:
+            raise BatoceraCommandError("The box has not reported its network card yet", StatusCodes.SERVICE_UNAVAILABLE)
+        try:
+            send_magic_packet(mac, broadcast)
+        except (ValueError, OSError) as err:
+            raise BatoceraCommandError(f"Wake-on-LAN failed: {err}", StatusCodes.SERVER_ERROR) from err
+        _LOG.info("[%s] Sent Wake-on-LAN to %s via %s", self.log_id, mac, broadcast)
+
+    async def power_off(self) -> None:
+        """Put the box to sleep over SSH, or shut it down through the helper."""
+        if self._config.power_off_mode == PowerOffMode.SLEEP:
+            if self._config.ssh_enabled:
+                await self._run_on_box(SLEEP_COMMAND)
+                _LOG.info("[%s] Box is going to sleep", self.log_id)
+                return
+            _LOG.warning("[%s] Sleep needs SSH, which is not set up: shutting down instead", self.log_id)
+        await self._request(RequestOp.SHUTDOWN)
+        _LOG.info("[%s] Box is shutting down", self.log_id)
+
+    async def _run_on_box(self, command: str) -> str:
+        """Run a command on the box over SSH."""
+        try:
+            return await run_on_box(self._config, command)
+        except BoxShellError as err:
+            status = StatusCodes.UNAUTHORIZED if err.login_refused else StatusCodes.SERVICE_UNAVAILABLE
+            raise BatoceraCommandError(str(err), status) from err
+
+    async def _request(self, op: RequestOp, **fields: Any) -> dict[str, Any]:
+        """
+        Send a request to the helper and wait for its answer on resp/<id>.
+
+        :raises BatoceraCommandError: not connected, no answer in time, or refused
+        """
+        client = self._connection
+        if client is None:
+            raise BatoceraCommandError("Not connected to the broker", StatusCodes.SERVICE_UNAVAILABLE)
+
+        request_id = secrets.token_hex(8)
+        reply: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = reply
+        payload = json.dumps({"id": request_id, "op": op, **fields})
+        try:
+            await client.publish(f"{self._config.base_topic}/{Topic.REQ}", payload, qos=1)
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                answer = await reply
+        except TimeoutError as err:
+            raise BatoceraCommandError(f"The box did not answer {op}", StatusCodes.TIMEOUT) from err
+        except aiomqtt.MqttError as err:
+            raise BatoceraCommandError(f"Could not send {op}: {err}", StatusCodes.SERVICE_UNAVAILABLE) from err
+        finally:
+            self._pending.pop(request_id, None)
+
+        if not answer.get("ok"):
+            error = str(answer.get("error") or RequestError.FAILED)
+            if error == RequestError.LOCKED:
+                _LOG.warning("[%s] The box refused %s: Home Assistant's lock is on", self.log_id, op)
+            raise BatoceraCommandError(f"The box refused {op}: {error}", _status_for(error))
+        return answer
+
+    def _resolve_request(self, request_id: str, text: str) -> None:
+        """Hand an answer from resp/<id> to the request waiting for it."""
+        reply = self._pending.get(request_id)
+        if reply is not None and not reply.done():
+            reply.set_result(_json_object(text))
 
     # =========================================================================
     # Connection
@@ -192,6 +289,9 @@ class BatoceraDevice(PersistentConnectionDevice):
         else:
             text = raw.decode(errors="replace")
             _LOG.debug("[%s] %s: %s", self.log_id, subtopic, _shorten(text))
+            if subtopic.startswith(f"{Topic.RESP}/"):
+                self._resolve_request(subtopic.removeprefix(f"{Topic.RESP}/"), text)
+                return
             if not self._apply_text(subtopic, text):
                 return
 
@@ -226,6 +326,18 @@ class BatoceraDevice(PersistentConnectionDevice):
             case _:
                 return False
         return True
+
+
+def _status_for(error: str) -> StatusCodes:
+    """Pick the status the Remote is told for an error code from the box."""
+    match error:
+        case RequestError.LOCKED | RequestError.BUSY | RequestError.SHUTTING_DOWN:
+            return StatusCodes.CONFLICT
+        case RequestError.UNKNOWN_GAME | RequestError.NO_COVER | RequestError.NOT_PLAYING:
+            return StatusCodes.NOT_FOUND
+        case RequestError.BAD_REQUEST:
+            return StatusCodes.BAD_REQUEST
+    return StatusCodes.SERVER_ERROR
 
 
 def _shorten(text: str, limit: int = 120) -> str:

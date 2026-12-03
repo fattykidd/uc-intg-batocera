@@ -1,8 +1,8 @@
 """
 Media player entity for the Batocera box.
 
-Shows whether the box is off, idle or playing, and what is playing. Power,
-stop and the game browser are added in later steps.
+Shows whether the box is off, idle or playing, and what is playing, and
+turns it on and off. Pause, stop and the game browser come in later steps.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -12,7 +12,7 @@ from typing import Any
 
 import ucapi
 from const import DeviceConfig
-from device import BatoceraDevice
+from device import BatoceraCommandError, BatoceraDevice
 from ucapi import EntityTypes, media_player
 from ucapi.media_player import Attributes, DeviceClasses
 from ucapi_framework import MediaPlayerEntity, create_entity_id
@@ -23,6 +23,8 @@ FEATURES = [
     media_player.Features.MEDIA_TITLE,
     media_player.Features.MEDIA_ARTIST,
     media_player.Features.MEDIA_IMAGE_URL,
+    media_player.Features.ON_OFF,
+    media_player.Features.TOGGLE,
 ]
 
 
@@ -56,6 +58,24 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
         params: dict[str, Any] | None,
         _: Any | None = None,
     ) -> ucapi.StatusCodes:
-        """Handle a command from the Remote; none are supported yet."""
-        _LOG.warning("Command %s %s is not supported yet", cmd_id, params or "")
-        return ucapi.StatusCodes.NOT_IMPLEMENTED
+        """Carry out a command from the Remote."""
+        _LOG.debug("Command %s %s", cmd_id, params or "")
+        device = self._device
+        try:
+            match cmd_id:
+                case media_player.Commands.ON:
+                    await device.power_on()
+                case media_player.Commands.OFF:
+                    await device.power_off()
+                case media_player.Commands.TOGGLE:
+                    if device.state in (media_player.States.OFF, media_player.States.UNKNOWN):
+                        await device.power_on()
+                    else:
+                        await device.power_off()
+                case _:
+                    _LOG.warning("Command %s is not supported yet", cmd_id)
+                    return ucapi.StatusCodes.NOT_IMPLEMENTED
+        except BatoceraCommandError as err:
+            _LOG.error("Command %s failed: %s", cmd_id, err)
+            return err.status
+        return ucapi.StatusCodes.OK

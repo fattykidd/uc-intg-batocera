@@ -18,7 +18,7 @@ from media_player import BatoceraMediaPlayer
 from setup import BatoceraSetupFlow
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
-LOGGERS = ("driver", "device", "media_player", "setup", "covers")
+LOGGERS = ("driver", "device", "media_player", "setup", "covers", "shell")
 
 
 async def main() -> None:
