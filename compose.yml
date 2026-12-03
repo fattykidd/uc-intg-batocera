@@ -1,0 +1,15 @@
+services:
+  uc-intg-batocera:
+    build: .
+    image: uc-intg-batocera:testing
+    container_name: uc-intg-batocera
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./data:/data  # Saved setup; later the cover cache and today's playtime
+    environment:
+      - UC_CONFIG_HOME=/data
+      - UC_INTEGRATION_INTERFACE=0.0.0.0
+      - UC_INTEGRATION_HTTP_PORT=9081
+      - UC_DISABLE_MDNS_PUBLISH=false
+      - UC_LOG_LEVEL=DEBUG
