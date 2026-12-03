@@ -1,0 +1,29 @@
+FROM python:3.14-slim-bookworm
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --no-dev --no-install-project
+RUN mkdir /config
+
+COPY . .
+
+# Network configuration
+ENV UC_DISABLE_MDNS_PUBLISH="false"
+ENV UC_MDNS_LOCAL_HOSTNAME=""
+ENV UC_INTEGRATION_INTERFACE="0.0.0.0"
+ENV UC_INTEGRATION_HTTP_PORT="9090"
+
+# Configuration path
+ENV UC_CONFIG_HOME="/config"
+
+# TODO: Update the image source URL
+LABEL org.opencontainers.image.source="https://github.com/yourusername/uc-intg-yourdevice"
+
+# TODO: Update the path if you rename the intg-template folder
+CMD ["python3", "-u", "intg-template/driver.py"]
