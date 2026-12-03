@@ -1,174 +1,191 @@
 """
-Setup Flow Module.
+Setup flow for the Batocera integration.
 
-This module handles the device setup and configuration process. It provides
-forms for manual device entry and validation of device connections.
-
-TODO: Customize the setup form fields and validation for your device.
+Asks for the MQTT broker and the box's device name, then checks two things
+before saving: that the broker accepts the login, and that the ha-batocera
+helper has published the box's availability there.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
 
+import asyncio
 import logging
 from typing import Any
 
-from const import DeviceConfig
+import aiomqtt
+from const import (
+    DEFAULT_DEVICE_NAME,
+    DEFAULT_MQTT_PORT,
+    DEFAULT_TOPIC_PREFIX,
+    DeviceConfig,
+    Topic,
+)
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError
 from ucapi_framework import BaseSetupFlow
 
 _LOG = logging.getLogger(__name__)
 
+PROBE_TIMEOUT = 5.0
+"""Seconds allowed to connect to the broker, and then to receive availability."""
 
-class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
-    """
-    Setup flow for device integration.
+_AUTH_REASON_CODES = frozenset({4, 5, 134, 135})
+"""MQTT connect codes meaning a bad user name or password, or not authorised."""
 
-    Handles device configuration through discovery or manual entry.
-    Extend this class to add custom setup logic for your device.
-    """
+
+class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
+    """Manual setup: the MQTT broker, its login and the box's device name."""
 
     def get_manual_entry_form(self) -> RequestUserInput:
-        """
-        Return the manual entry form for device setup.
-
-        Override this method to return a custom form for your device.
-
-        :return: RequestUserInput with form fields for manual configuration
-        """
-
-        # TODO: Customize this form for your device's setup requirements
-        # This form is displayed when the user chooses manual device entry
+        """Return the setup form."""
         return RequestUserInput(
-            {"en": "Device Setup"},  # TODO: Update title
+            {"en": "Batocera setup"},
             [
                 {
                     "id": "info",
-                    "label": {
-                        "en": "Setup your Device",  # TODO: Update label
-                    },
+                    "label": {"en": "Broker and box"},
                     "field": {
                         "label": {
                             "value": {
                                 "en": (
-                                    "Please enter the connection details for your device."
-                                    # TODO: Update help text
-                                ),
+                                    "Enter the MQTT broker that ha-batocera uses, a login "
+                                    "for this integration, and the box's device name "
+                                    "(device= in ha-batocera.conf on the box)."
+                                )
                             }
                         }
                     },
                 },
                 {
-                    "field": {"text": {"value": ""}},
                     "id": "name",
-                    "label": {
-                        "en": "Device Name",
+                    "label": {"en": "Name on the Remote"},
+                    "field": {"text": {"value": "Batocera"}},
+                },
+                {
+                    "id": "broker_host",
+                    "label": {"en": "Broker address"},
+                    "field": {"text": {"value": ""}},
+                },
+                {
+                    "id": "broker_port",
+                    "label": {"en": "Broker port"},
+                    "field": {
+                        "number": {"value": DEFAULT_MQTT_PORT, "min": 1, "max": 65535}
                     },
                 },
                 {
+                    "id": "broker_username",
+                    "label": {"en": "Broker user name"},
                     "field": {"text": {"value": ""}},
-                    "id": "address",
-                    "label": {
-                        "en": "IP Address or Hostname",
-                    },
                 },
-                # TODO: Add additional fields your device needs
-                # {
-                #     "field": {"number": {"value": 8080, "min": 1, "max": 65535}},
-                #     "id": "port",
-                #     "label": {
-                #         "en": "Port",
-                #     },
-                # },
-                # {
-                #     "field": {"text": {"value": ""}},
-                #     "id": "username",
-                #     "label": {
-                #         "en": "Username",
-                #     },
-                # },
-                # {
-                #     "field": {"password": {"value": ""}},
-                #     "id": "password",
-                #     "label": {
-                #         "en": "Password",
-                #     },
-                # },
+                {
+                    "id": "broker_password",
+                    "label": {"en": "Broker password"},
+                    "field": {"password": {"value": ""}},
+                },
+                {
+                    "id": "device_name",
+                    "label": {"en": "Box device name"},
+                    "field": {"text": {"value": DEFAULT_DEVICE_NAME}},
+                },
+                {
+                    "id": "topic_prefix",
+                    "label": {
+                        "en": "Topic prefix (leave as is unless changed on the box)"
+                    },
+                    "field": {"text": {"value": DEFAULT_TOPIC_PREFIX}},
+                },
             ],
         )
 
     async def query_device(
         self, input_values: dict[str, Any]
     ) -> DeviceConfig | SetupError | RequestUserInput:
-        """
-        Create device configuration from user input.
-
-        This method is called after the user submits the setup form.
-        It should validate the input, attempt to connect to the device,
-        and return a DeviceConfig if successful.
-
-        :param input_values: Dictionary of user input from the form
-        :return: DeviceConfig on success, SetupError on failure, or
-                 RequestUserInput to re-display the form
-        """
-        # Extract form values
-        name = input_values.get("name", "").strip()
-        address = input_values.get("address", "").strip()
-        # TODO: Extract additional fields
-        # port = input_values.get("port", 8080)
-        # username = input_values.get("username", "").strip()
-        # password = input_values.get("password", "").strip()
-
-        # Validate required fields
-        if not address:
-            _LOG.warning("Address is required, re-displaying form")
-            return self.get_manual_entry_form()
-
-        # Use a default name if not provided
-        if not name:
-            name = f"Device ({address})"
-
-        _LOG.debug("Attempting to connect to device at %s", address)
+        """Check the entered details against the broker and return the config."""
+        broker_host = _text(input_values, "broker_host")
+        device_name = _text(input_values, "device_name") or DEFAULT_DEVICE_NAME
+        topic_prefix = _text(input_values, "topic_prefix") or DEFAULT_TOPIC_PREFIX
 
         try:
-            # TODO: Implement device connection validation
-            # This should:
-            # 1. Attempt to connect to the device
-            # 2. Verify it's the expected device type
-            # 3. Retrieve device info (identifier, model, etc.)
-            #
-            # Example:
-            # client = YourDeviceClient(address, port)
-            # try:
-            #     await client.connect()
-            #     info = await client.get_device_info()
-            # finally:
-            #     await client.disconnect()
-            #
-            # identifier = info.get("serial", info.get("mac", address))
+            broker_port = int(input_values.get("broker_port", DEFAULT_MQTT_PORT))
+        except (TypeError, ValueError):
+            _LOG.warning("Broker port is not a number, showing the form again")
+            return self.get_manual_entry_form()
 
-            # Placeholder: Generate identifier from address
-            # TODO: Replace with actual device identifier retrieval
-            identifier = address.replace(".", "_").replace(":", "_")
+        if not broker_host:
+            _LOG.warning("Broker address is required, showing the form again")
+            return self.get_manual_entry_form()
 
-            return DeviceConfig(
-                identifier=identifier,
-                name=name,
-                address=address,
-                # TODO: Add additional config fields
-                # port=port,
-                # username=username,
-                # password=password,
+        config = DeviceConfig(
+            identifier=f"{topic_prefix}_{device_name}",
+            name=_text(input_values, "name") or "Batocera",
+            broker_host=broker_host,
+            broker_port=broker_port,
+            broker_username=_text(input_values, "broker_username"),
+            broker_password=str(input_values.get("broker_password", "")),
+            device_name=device_name,
+            topic_prefix=topic_prefix,
+        )
+
+        try:
+            availability = await _read_availability(config)
+        except aiomqtt.MqttCodeError as err:
+            if _is_auth_error(err.rc):
+                _LOG.error("Broker %s refused the login: %s", broker_host, err)
+                return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
+            _LOG.error("Broker %s refused the connection: %s", broker_host, err)
+            return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
+        except aiomqtt.MqttError as err:
+            _LOG.error(
+                "Could not reach broker %s:%s: %s", broker_host, broker_port, err
             )
-
-        except ConnectionError as ex:
-            _LOG.error("Connection refused to %s: %s", address, ex)
             return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
+        except TimeoutError:
+            _LOG.error(
+                "Nothing on %s/%s: is ha-batocera installed, and is the device name right?",
+                config.base_topic,
+                Topic.AVAILABILITY,
+            )
+            return SetupError(IntegrationSetupError.NOT_FOUND)
 
-        except TimeoutError as ex:
-            _LOG.error("Connection timeout to %s: %s", address, ex)
-            return SetupError(IntegrationSetupError.TIMEOUT)
+        _LOG.info("Found box %s, currently %s", config.base_topic, availability)
+        return config
 
-        except Exception as ex:
-            _LOG.error("Failed to connect to %s: %s", address, ex)
-            _LOG.info("Please verify the device address and try again")
-            return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
+
+async def _read_availability(config: DeviceConfig) -> str:
+    """
+    Connect to the broker and return the box's retained availability.
+
+    :raises aiomqtt.MqttError: the broker cannot be reached or refuses the login
+    :raises TimeoutError: the helper has never published to this topic
+    """
+    topic = f"{config.base_topic}/{Topic.AVAILABILITY}"
+    async with aiomqtt.Client(
+        hostname=config.broker_host,
+        port=config.broker_port,
+        username=config.broker_username or None,
+        password=config.broker_password or None,
+        timeout=PROBE_TIMEOUT,
+    ) as client:
+        await client.subscribe(topic, qos=1)
+        async with asyncio.timeout(PROBE_TIMEOUT):
+            async for message in client.messages:
+                return _payload_text(message.payload)
+    raise TimeoutError(topic)
+
+
+def _text(input_values: dict[str, Any], key: str) -> str:
+    """Return a form value as trimmed text."""
+    return str(input_values.get(key, "")).strip()
+
+
+def _payload_text(payload: Any) -> str:
+    """Decode an MQTT payload to text."""
+    if isinstance(payload, (bytes, bytearray)):
+        return payload.decode(errors="replace")
+    return "" if payload is None else str(payload)
+
+
+def _is_auth_error(code: Any) -> bool:
+    """Tell whether an MQTT connect code means the login was rejected."""
+    value = getattr(code, "value", code)
+    return value in _AUTH_REASON_CODES

@@ -16,9 +16,8 @@ import os
 
 from const import DeviceConfig
 from device import Device
-from discover import DeviceDiscovery
 from media_player import DeviceMediaPlayer
-from setup import DeviceSetupFlow
+from setup import BatoceraSetupFlow
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
 
@@ -31,7 +30,7 @@ async def main():
     logging.getLogger("driver").setLevel(level)
     logging.getLogger("media_player").setLevel(level)
     logging.getLogger("device").setLevel(level)
-    logging.getLogger("setup_flow").setLevel(level)
+    logging.getLogger("setup").setLevel(level)
 
     # Initialize the integration driver
     # TODO: Add additional entity classes if your device supports them
@@ -53,9 +52,7 @@ async def main():
     await driver.register_all_configured_devices()
 
     # Set up device discovery (optional - remove if not using discovery)
-    # TODO: Update the discovery parameters for your device's discovery protocol
-    discovery = DeviceDiscovery(timeout=1, service_type="_yourdevice._tcp.local.")
-    setup_handler = DeviceSetupFlow.create_handler(driver, discovery=discovery)
+    setup_handler = BatoceraSetupFlow.create_handler(driver)
 
     # Initialize the API with the driver configuration
     await driver.api.init("driver.json", setup_handler)
