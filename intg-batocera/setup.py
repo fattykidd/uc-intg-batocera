@@ -68,9 +68,7 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
                 {
                     "id": "broker_port",
                     "label": {"en": "Broker port"},
-                    "field": {
-                        "number": {"value": DEFAULT_MQTT_PORT, "min": 1, "max": 65535}
-                    },
+                    "field": {"number": {"value": DEFAULT_MQTT_PORT, "min": 1, "max": 65535}},
                 },
                 {
                     "id": "broker_username",
@@ -89,17 +87,13 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
                 },
                 {
                     "id": "topic_prefix",
-                    "label": {
-                        "en": "Topic prefix (leave as is unless changed on the box)"
-                    },
+                    "label": {"en": "Topic prefix (leave as is unless changed on the box)"},
                     "field": {"text": {"value": DEFAULT_TOPIC_PREFIX}},
                 },
             ],
         )
 
-    async def query_device(
-        self, input_values: dict[str, Any]
-    ) -> DeviceConfig | SetupError | RequestUserInput:
+    async def query_device(self, input_values: dict[str, Any]) -> DeviceConfig | SetupError | RequestUserInput:
         """Check the entered details against the broker and return the config."""
         broker_host = _text(input_values, "broker_host")
         device_name = _text(input_values, "device_name") or DEFAULT_DEVICE_NAME
@@ -128,27 +122,29 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
 
         try:
             availability = await _read_availability(config)
-        except aiomqtt.MqttCodeError as err:
-            if _is_auth_error(err.rc):
-                _LOG.error("Broker %s refused the login: %s", broker_host, err)
-                return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
-            _LOG.error("Broker %s refused the connection: %s", broker_host, err)
-            return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
-        except aiomqtt.MqttError as err:
-            _LOG.error(
-                "Could not reach broker %s:%s: %s", broker_host, broker_port, err
-            )
-            return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
-        except TimeoutError:
-            _LOG.error(
-                "Nothing on %s/%s: is ha-batocera installed, and is the device name right?",
-                config.base_topic,
-                Topic.AVAILABILITY,
-            )
-            return SetupError(IntegrationSetupError.NOT_FOUND)
+        except (aiomqtt.MqttError, TimeoutError) as err:
+            return _setup_error(config, err)
 
         _LOG.info("Found box %s, currently %s", config.base_topic, availability)
         return config
+
+
+def _setup_error(config: DeviceConfig, err: Exception) -> SetupError:
+    """Log why the broker check failed and return the matching setup error."""
+    if isinstance(err, TimeoutError):
+        _LOG.error(
+            "Nothing on %s/%s: is ha-batocera installed, and is the device name right?",
+            config.base_topic,
+            Topic.AVAILABILITY,
+        )
+        return SetupError(IntegrationSetupError.NOT_FOUND)
+
+    if isinstance(err, aiomqtt.MqttCodeError) and _is_auth_error(err.rc):
+        _LOG.error("Broker %s refused the login: %s", config.broker_host, err)
+        return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
+
+    _LOG.error("Could not connect to broker %s:%s: %s", config.broker_host, config.broker_port, err)
+    return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
 
 
 async def _read_availability(config: DeviceConfig) -> str:

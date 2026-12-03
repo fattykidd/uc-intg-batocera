@@ -1,41 +1,59 @@
 """
-Device Communication Module.
+Batocera box, as seen through the ha-batocera helper on the MQTT broker.
 
-This module handles all communication with your device. It manages connections,
-sends commands, and tracks device state.
-
-TODO: Implement the actual device communication logic for your specific device.
+The driver never talks to the box directly. It keeps one connection to the
+broker, listens to everything under the box's base topic, and turns the
+helper's retained messages into the state the entities show.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
 
+import json
 import logging
 from asyncio import AbstractEventLoop
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
 from typing import Any
 
-from const import DeviceConfig
+import aiomqtt
+from const import Availability, BoxState, DeviceConfig, Topic
 from ucapi import media_player
-from ucapi_framework import (
-    BaseConfigManager,
-    StatelessHTTPDevice,
-)
+from ucapi_framework import BaseConfigManager, PersistentConnectionDevice
 from ucapi_framework.helpers import MediaPlayerAttributes
 
 _LOG = logging.getLogger(__name__)
 
+KEEPALIVE = 30
+"""Seconds between MQTT pings, so a dead broker is noticed within a minute."""
 
-class Device(StatelessHTTPDevice):
-    """
-    Device class representing your physical device.
+BACKOFF_MAX = 60.0
+"""Longest wait, in seconds, between reconnection attempts."""
 
-    This class handles all communication with the device and maintains
-    its current state. Extend this class with methods specific to your device.
 
-    The base class StatelessHTTPDevice is suitable for devices that don't
-    maintain a persistent connection. If your device uses a persistent
-    connection (like TCP sockets or WebSockets), consider using a different
-    base class or implementing your own connection management.
-    """
+@dataclass
+class BoxStatus:
+    """Everything the helper has told us about the box so far."""
+
+    availability: str = ""
+    state: str = ""
+    game: str = ""
+    system: str = ""
+    emulator: str = ""
+    started_at: str = ""
+    game_id: str = ""
+    cover: bytes = b""
+    network: dict[str, Any] = field(default_factory=dict)
+    system_names: dict[str, str] = field(default_factory=dict)
+    """Short system name to full name, from catalog/index."""
+
+    @property
+    def system_full_name(self) -> str:
+        """Return the running system's full name, or its short name if unknown."""
+        return self.system_names.get(self.system, self.system)
+
+
+class BatoceraDevice(PersistentConnectionDevice):
+    """One Batocera box, followed through its ha-batocera topics."""
 
     def __init__(
         self,
@@ -44,189 +62,189 @@ class Device(StatelessHTTPDevice):
         config_manager: BaseConfigManager | None = None,
         driver=None,
     ) -> None:
-        """
-        Initialize the device.
-
-        :param device_config: Configuration for this device
-        :param loop: Event loop for async operations
-        :param config_manager: Configuration manager instance
-        """
+        """Set up the device; the connection starts when the framework calls connect()."""
         super().__init__(
             device_config=device_config,
             loop=loop,
+            backoff_max=BACKOFF_MAX,
             config_manager=config_manager,
             driver=driver,
         )
-
-        # TODO: Initialize your device client/connection here
-        # Example:
-        # self._client = YourDeviceClient(
-        #     host=device_config.address,
-        #     port=device_config.port,
-        # )
-
-        # State dicts keyed by device_id (identifier), not entity_id.
-        # Seed with defaults so accessors always return a valid object.
-        self._media_player_attributes: dict[str, MediaPlayerAttributes] = {
-            device_config.identifier: MediaPlayerAttributes(
-                STATE=None,
-                # TODO: Add other attributes your device supports
-                # VOLUME=None,
-                # MUTED=None,
-                # SOURCE=None,
-                # SOURCE_LIST=None,
-            )
-        }
+        self._config: DeviceConfig = device_config
+        self._exit_stack: AsyncExitStack | None = None
+        self.status = BoxStatus()
 
     # =========================================================================
-    # Properties
+    # Identity
     # =========================================================================
 
     @property
     def identifier(self) -> str:
         """Return the device identifier."""
-        return self._device_config.identifier
+        return self._config.identifier
 
     @property
     def name(self) -> str:
         """Return the device name."""
-        return self._device_config.name
+        return self._config.name
 
     @property
     def address(self) -> str | None:
-        """Return the device address."""
-        return self._device_config.address
-
-    @property
-    def state(self) -> media_player.States | None:
-        """Return the current power state."""
-        attrs = self._media_player_attributes.get(self.identifier)
-        return attrs.STATE if attrs else None
+        """Return the broker address; the box itself is never contacted."""
+        return self._config.broker_host
 
     @property
     def log_id(self) -> str:
-        """Return a log identifier for debugging."""
-        return self.name if self.name else self.identifier
-
-    def get_media_player_attributes(self, device_id: str) -> MediaPlayerAttributes | None:
-        """
-        Return media player attributes for the given device_id.
-
-        Called by the entity's sync_state() after push_update() fires.
-
-        :param device_id: Device identifier (DeviceConfig.identifier)
-        :return: Current MediaPlayerAttributes, or None if unknown
-        """
-        return self._media_player_attributes.get(device_id)
+        """Return a short name for log lines."""
+        return self.name or self.identifier
 
     # =========================================================================
-    # Connection Management
+    # State for the entities
     # =========================================================================
 
-    async def verify_connection(self) -> None:
-        """
-        Verify connection to the device and emit current state.
+    @property
+    def state(self) -> media_player.States:
+        """Return the media player state for the box."""
+        status = self.status
+        if not status.availability and not status.state:
+            return media_player.States.UNKNOWN
+        if status.availability == Availability.OFFLINE:
+            return media_player.States.OFF
+        match status.state:
+            case BoxState.PLAYING:
+                return media_player.States.PLAYING
+            case BoxState.IDLE:
+                return media_player.States.ON
+            case BoxState.OFF:
+                return media_player.States.OFF
+        return media_player.States.UNKNOWN
 
-        This method is called by the framework to check device connectivity
-        and retrieve the current state. State updates are emitted via DeviceEvents.UPDATE.
-
-        :raises: Exception if connection verification fails
-        """
-        _LOG.debug(
-            "[%s] Verifying connection to device at %s", self.log_id, self.address
+    def get_device_attributes(self, entity_id: str) -> MediaPlayerAttributes:
+        """Return the media player's attributes; empty text clears a field."""
+        playing = self.state == media_player.States.PLAYING
+        return MediaPlayerAttributes(
+            STATE=self.state,
+            MEDIA_TITLE=self.status.game if playing else "",
+            MEDIA_ARTIST=self.status.system_full_name if playing else "",
         )
 
-        try:
-            # TODO: Implement connection verification
-            # This should:
-            # 1. Connect to the device
-            # 2. Query the current state
-            # 3. Update internal state tracking
-            # 4. Emit state update event
+    # =========================================================================
+    # Connection
+    # =========================================================================
 
-            # Example implementation:
-            # state = await self._client.get_power_state()
-            # self._power_state = media_player.States(state)
-
-            _LOG.debug(
-                "[%s] Connection verified, state: %s", self.log_id, self.state
+    async def establish_connection(self) -> aiomqtt.Client:
+        """Connect to the broker and subscribe to everything the box publishes."""
+        stack = AsyncExitStack()
+        client = await stack.enter_async_context(
+            aiomqtt.Client(
+                hostname=self._config.broker_host,
+                port=self._config.broker_port,
+                username=self._config.broker_username or None,
+                password=self._config.broker_password or None,
+                identifier=f"uc-intg-batocera-{self.identifier}",
+                keepalive=KEEPALIVE,
             )
+        )
+        self._exit_stack = stack
+        await client.subscribe(f"{self._config.base_topic}/#", qos=1)
+        _LOG.info(
+            "[%s] Listening on %s/# at %s:%s",
+            self.log_id,
+            self._config.base_topic,
+            self._config.broker_host,
+            self._config.broker_port,
+        )
+        return client
 
-        except Exception as err:
-            _LOG.error("[%s] Connection verification failed: %s", self.log_id, err)
-            raise
+    async def maintain_connection(self) -> None:
+        """Handle messages until the broker connection drops."""
+        async for message in self._connection.messages:
+            self._handle_message(str(message.topic), message.payload)
+
+    async def close_connection(self) -> None:
+        """Leave the broker cleanly."""
+        if self._exit_stack is not None:
+            stack, self._exit_stack = self._exit_stack, None
+            try:
+                await stack.aclose()
+            except aiomqtt.MqttError as err:
+                _LOG.debug("[%s] Broker was already gone: %s", self.log_id, err)
 
     # =========================================================================
-    # Power Control
+    # Messages from the box
     # =========================================================================
 
-    async def power_on(self) -> None:
-        """
-        Turn on the device.
+    def _handle_message(self, topic: str, payload: Any) -> None:
+        """Store one message from the helper and tell the entities."""
+        prefix = f"{self._config.base_topic}/"
+        if not topic.startswith(prefix):
+            return
+        subtopic = topic.removeprefix(prefix)
+        raw = payload if isinstance(payload, (bytes, bytearray)) else b""
 
-        TODO: Implement power on command for your device.
-        """
-        _LOG.debug("[%s] Powering on", self.log_id)
-        # TODO: Send power on command
-        # await self._client.power_on()
-
-        if self.identifier in self._media_player_attributes:
-            self._media_player_attributes[self.identifier].STATE = media_player.States.ON
-        self.push_update()
-
-    async def power_off(self) -> None:
-        """
-        Turn off the device.
-
-        TODO: Implement power off command for your device.
-        """
-        _LOG.debug("[%s] Powering off", self.log_id)
-        # TODO: Send power off command
-        # await self._client.power_off()
-
-        if self.identifier in self._media_player_attributes:
-            self._media_player_attributes[self.identifier].STATE = media_player.States.OFF
-        self.push_update()
-
-    async def power_toggle(self) -> None:
-        """
-        Toggle the device power state.
-
-        TODO: Implement power toggle or use power_on/power_off based on state.
-        """
-        _LOG.debug("[%s] Toggling power", self.log_id)
-
-        if self.state == media_player.States.ON:
-            await self.power_off()
+        if subtopic == Topic.COVER:
+            self.status.cover = bytes(raw)
+            _LOG.debug("[%s] cover: %d bytes", self.log_id, len(raw))
+        elif subtopic.startswith(f"{Topic.CATALOG_SYSTEM}/"):
+            _LOG.debug("[%s] %s: %d bytes", self.log_id, subtopic, len(raw))
+            return
         else:
-            await self.power_on()
+            text = raw.decode(errors="replace")
+            _LOG.debug("[%s] %s: %s", self.log_id, subtopic, _shorten(text))
+            if not self._apply_text(subtopic, text):
+                return
 
-    # =========================================================================
-    # Command Sending
-    # =========================================================================
+        self.push_update()
 
-    async def send_command(self, command: str, **_kwargs: Any) -> None:
-        """
-        Send a command to the device.
+    def _apply_text(self, subtopic: str, text: str) -> bool:
+        """Apply a text message; return True when entity state may have changed."""
+        status = self.status
+        match subtopic:
+            case Topic.AVAILABILITY:
+                status.availability = text
+            case Topic.STATE:
+                status.state = text
+            case Topic.GAME:
+                status.game = text
+            case Topic.SYSTEM:
+                status.system = text
+            case Topic.EMULATOR:
+                status.emulator = text
+            case Topic.STARTED_AT:
+                status.started_at = text
+            case Topic.GAME_ID:
+                status.game_id = text
+            case Topic.NETWORK:
+                status.network = _json_object(text)
+            case Topic.CATALOG_INDEX:
+                status.system_names = {
+                    entry["name"]: entry.get("fullname") or entry["name"]
+                    for entry in _json_list(text)
+                    if isinstance(entry, dict) and "name" in entry
+                }
+            case _:
+                return False
+        return True
 
-        This is a generic command method that can be used for various operations.
 
-        :param command: Command to send
-        :param kwargs: Keyword arguments for the command
-        """
-        _LOG.debug("[%s] Sending command: %s", self.log_id, command)
+def _shorten(text: str, limit: int = 120) -> str:
+    """Cut long payloads down for the log."""
+    return text if len(text) <= limit else f"{text[:limit]}… ({len(text)} chars)"
 
-        # TODO: Implement command routing, update _media_player_attributes, then call push_update()
-        # Example:
-        # match command:
-        #     case "volume_up":
-        #         await self._client.volume_up()
-        #         self._media_player_attributes[self.identifier].VOLUME += 5
-        #         self.push_update()
-        #     case "volume_down":
-        #         await self._client.volume_down()
-        #         self._media_player_attributes[self.identifier].VOLUME -= 5
-        #         self.push_update()
-        #     case _:
-        #         _LOG.warning("Unknown command: %s", command)
 
+def _json_object(text: str) -> dict[str, Any]:
+    """Parse a JSON object, or return an empty dict."""
+    try:
+        value = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _json_list(text: str) -> list[Any]:
+    """Parse a JSON list, or return an empty list."""
+    try:
+        value = json.loads(text) if text else []
+    except ValueError:
+        return []
+    return value if isinstance(value, list) else []

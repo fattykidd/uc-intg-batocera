@@ -1,5 +1,5 @@
 [project]
-# TODO: Update project name to match your integration
+
 name = "uc-intg-batocera"
 version = "0.1.0"
 description = "Unfolded Circle Integration for use with Batocera"
@@ -7,12 +7,12 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MPL-2.0"
 
-# TODO: Update author information
+
 authors = [
     { name = "fattykidd", email = "ivorm365@yahoo.com" }
 ]
 
-# TODO: Update repository URL
+
 urls.Homepage = "https://github.com/fattykidd/uc-intg-batocera"
 urls.Repository = "https://github.com/fattykidd/uc-intg-batocera"
 
