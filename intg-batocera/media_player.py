@@ -18,7 +18,8 @@ import ucapi
 from browser import browse, game_from_media_id
 from commands import COMMAND_NAMES, Action, named_actions, open_menu, toggle_power
 from const import DeviceConfig, Hotkey, MenuInput
-from device import BatoceraCommandError, BatoceraDevice
+from device import BatoceraDevice
+from status import BatoceraCommandError
 from ucapi import EntityTypes, media_player
 from ucapi.media_player import Attributes, DeviceClasses
 from ucapi_framework import MediaPlayerEntity, create_entity_id

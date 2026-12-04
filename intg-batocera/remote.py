@@ -15,7 +15,8 @@ from typing import Any
 import ucapi
 from commands import COMMAND_NAMES, Action, named_actions, toggle_power
 from const import DeviceConfig
-from device import BatoceraCommandError, BatoceraDevice
+from device import BatoceraDevice
+from status import BatoceraCommandError
 from ucapi import EntityTypes, media_player, remote
 from ucapi.ui import (
     Buttons,

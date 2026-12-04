@@ -38,7 +38,7 @@ class BoxShell:
 
     async def run(self, config: DeviceConfig, command: str) -> str:
         """
-        Run one command on the box and return what it printed.
+        Run one command on the box and return what it printed, as text.
 
         Takes the config on every call, so a changed address or password from
         a new setup is picked up: the old connection is closed and a new one
@@ -47,6 +47,15 @@ class BoxShell:
         :raises BoxShellError: the box cannot be reached, refuses the login, or
             the command fails
         """
+        return str(await self._run(config, command, text=True))
+
+    async def run_bytes(self, config: DeviceConfig, command: str) -> bytes:
+        """Run one command on the box and return what it printed, as bytes (for images)."""
+        output = await self._run(config, command, text=False)
+        return output if isinstance(output, bytes) else output.encode()
+
+    async def _run(self, config: DeviceConfig, command: str, text: bool) -> bytes | str:
+        """Run a command, reconnecting once if the kept connection went stale."""
         login = (config.box_host, config.ssh_username, config.ssh_password)
         async with self._lock:
             if login != self._login:
@@ -54,7 +63,7 @@ class BoxShell:
                 self._login = login
             for attempt in (1, 2):
                 try:
-                    return await self._run_once(config, command)
+                    return await self._run_once(config, command, text)
                 except (asyncssh.PermissionDenied, asyncssh.ProcessError) as err:
                     raise _error(config, command, err) from err
                 except (OSError, asyncssh.Error, TimeoutError) as err:
@@ -69,7 +78,7 @@ class BoxShell:
         async with self._lock:
             await self._close_connection()
 
-    async def _run_once(self, config: DeviceConfig, command: str) -> str:
+    async def _run_once(self, config: DeviceConfig, command: str, text: bool) -> bytes | str:
         """Run a command on the current connection, opening one if needed."""
         async with asyncio.timeout(SSH_TIMEOUT):
             if self._connection is None:
@@ -80,9 +89,12 @@ class BoxShell:
                     known_hosts=None,
                     keepalive_interval=SSH_KEEPALIVE,
                 )
-            result = await self._connection.run(command, check=True)
+            result = await self._connection.run(command, check=True, encoding="utf-8" if text else None)
         _LOG.debug("Ran on %s: %s", config.box_host, command)
-        return str(result.stdout or "")
+        output = result.stdout
+        if text:
+            return str(output or "")
+        return bytes(output) if isinstance(output, (bytes, bytearray)) else b""
 
     async def _close_connection(self) -> None:
         """Close the connection without taking the lock."""

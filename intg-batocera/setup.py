@@ -1,10 +1,13 @@
 """
 Setup flow for the Batocera integration.
 
-Asks for the MQTT broker and the box's device name, and optionally for SSH
-access to the box. Before saving it checks that the broker accepts the login,
-that the ha-batocera helper has published the box's availability there, and,
-when SSH is filled in, that the box accepts the SSH login.
+Asks how the box is reached, then checks it before saving:
+
+- Through ha-batocera and MQTT: that the broker accepts the login, that the
+  helper has published the box's availability there, and, when SSH is filled
+  in, that the box accepts the SSH login.
+- Over SSH alone: that the box accepts the SSH login and that EmulationStation
+  answers on it.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -19,6 +22,7 @@ from const import (
     DEFAULT_MQTT_PORT,
     DEFAULT_SSH_USERNAME,
     DEFAULT_TOPIC_PREFIX,
+    Connection,
     DeviceConfig,
     PowerOffMode,
     Topic,
@@ -36,8 +40,12 @@ _AUTH_REASON_CODES = frozenset({4, 5, 134, 135})
 """MQTT connect codes meaning a bad user name or password, or not authorised."""
 
 
+ES_CHECK_COMMAND = "curl -s -f -m 10 http://localhost:1234/caps"
+"""Answers when EmulationStation's web server is up on the box."""
+
+
 class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
-    """Manual setup: the MQTT broker, its login and the box's device name."""
+    """Manual setup: how the box is reached, and the logins that go with it."""
 
     def get_manual_entry_form(self) -> RequestUserInput:
         """Return the setup form."""
@@ -45,15 +53,29 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
             {"en": "Batocera setup"},
             [
                 {
+                    "id": "connection",
+                    "label": {"en": "Connect through"},
+                    "field": {
+                        "dropdown": {
+                            "value": Connection.MQTT,
+                            "items": [
+                                {"id": Connection.MQTT, "label": {"en": "ha-batocera and MQTT"}},
+                                {"id": Connection.ES, "label": {"en": "SSH only (no Home Assistant)"}},
+                            ],
+                        }
+                    },
+                },
+                {
                     "id": "info",
                     "label": {"en": "Broker and box"},
                     "field": {
                         "label": {
                             "value": {
                                 "en": (
-                                    "Enter the MQTT broker that ha-batocera uses, a login "
-                                    "for this integration, and the box's device name "
-                                    "(device= in ha-batocera.conf on the box)."
+                                    "With ha-batocera: the MQTT broker it uses, a login for this "
+                                    "integration, and the box's device name (device= in "
+                                    "ha-batocera.conf). With SSH only: leave the broker empty, and "
+                                    "fill in the box's address and SSH login below."
                                 )
                             }
                         }
@@ -101,8 +123,8 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
                         "label": {
                             "value": {
                                 "en": (
-                                    "Fill these in to let the power button put the box to sleep. "
-                                    "Leave the password empty to skip SSH."
+                                    "Needed for SSH only. With ha-batocera, optional: it adds sleep, "
+                                    "the in-game controls and menu navigation."
                                 )
                             }
                         }
@@ -145,29 +167,41 @@ class BatoceraSetupFlow(BaseSetupFlow[DeviceConfig]):
         if config is None:
             return self.get_manual_entry_form()
 
-        try:
-            availability = await _read_availability(config)
-        except (aiomqtt.MqttError, TimeoutError) as err:
-            return _setup_error(config, err)
-        _LOG.info("Found box %s, currently %s", config.base_topic, availability)
+        if config.connection == Connection.MQTT:
+            try:
+                availability = await _read_availability(config)
+            except (aiomqtt.MqttError, TimeoutError) as err:
+                return _setup_error(config, err)
+            _LOG.info("Found box %s, currently %s", config.base_topic, availability)
 
         if config.ssh_enabled:
-            shell = BoxShell()
-            try:
-                await shell.run(config, "true")
-            except BoxShellError as err:
-                _LOG.error("%s", err)
-                if err.login_refused:
-                    return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
-                return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
-            finally:
-                await shell.close()
-            _LOG.info("SSH login to %s works", config.box_host)
+            check = ES_CHECK_COMMAND if config.connection == Connection.ES else "true"
+            if (error := await _check_ssh(config, check)) is not None:
+                return error
         elif config.power_off_mode == PowerOffMode.SLEEP:
             _LOG.warning("Sleep needs SSH, which was left empty: the power button will shut down instead")
             config.power_off_mode = PowerOffMode.SHUTDOWN
 
         return config
+
+
+async def _check_ssh(config: DeviceConfig, command: str) -> SetupError | None:
+    """Run a command over SSH; return the setup error to show, or None when it worked."""
+    shell = BoxShell()
+    try:
+        await shell.run(config, command)
+    except BoxShellError as err:
+        _LOG.error("%s", err)
+        if err.login_refused:
+            return SetupError(IntegrationSetupError.AUTHORIZATION_ERROR)
+        if command == ES_CHECK_COMMAND and "Command failed" in str(err):
+            _LOG.error("SSH works, but EmulationStation does not answer on %s", config.box_host)
+            return SetupError(IntegrationSetupError.NOT_FOUND)
+        return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
+    finally:
+        await shell.close()
+    _LOG.info("SSH login to %s works", config.box_host)
+    return None
 
 
 def _config_from_input(input_values: dict[str, Any]) -> DeviceConfig | None:
@@ -178,16 +212,23 @@ def _config_from_input(input_values: dict[str, Any]) -> DeviceConfig | None:
         _LOG.warning("Broker port is not a number, showing the form again")
         return None
 
+    connection = Connection.ES if _text(input_values, "connection") == Connection.ES else Connection.MQTT
     broker_host = _text(input_values, "broker_host")
-    if not broker_host:
-        _LOG.warning("Broker address is required, showing the form again")
+    box_host = _text(input_values, "box_host")
+    ssh_password = str(input_values.get("ssh_password", ""))
+    if connection == Connection.MQTT and not broker_host:
+        _LOG.warning("Broker address is required with ha-batocera, showing the form again")
+        return None
+    if connection == Connection.ES and not (box_host and ssh_password):
+        _LOG.warning("Box address and SSH password are required with SSH only, showing the form again")
         return None
 
     device_name = _text(input_values, "device_name") or DEFAULT_DEVICE_NAME
     topic_prefix = _text(input_values, "topic_prefix") or DEFAULT_TOPIC_PREFIX
     power_off_mode = _text(input_values, "power_off_mode")
+    identifier = f"es_{device_name}" if connection == Connection.ES else f"{topic_prefix}_{device_name}"
     return DeviceConfig(
-        identifier=f"{topic_prefix}_{device_name}",
+        identifier=identifier,
         name=_text(input_values, "name") or "Batocera",
         broker_host=broker_host,
         broker_port=broker_port,
@@ -195,10 +236,11 @@ def _config_from_input(input_values: dict[str, Any]) -> DeviceConfig | None:
         broker_password=str(input_values.get("broker_password", "")),
         device_name=device_name,
         topic_prefix=topic_prefix,
-        box_host=_text(input_values, "box_host"),
+        box_host=box_host,
         ssh_username=_text(input_values, "ssh_username") or DEFAULT_SSH_USERNAME,
-        ssh_password=str(input_values.get("ssh_password", "")),
+        ssh_password=ssh_password,
         power_off_mode=PowerOffMode.SLEEP if power_off_mode == PowerOffMode.SLEEP else PowerOffMode.SHUTDOWN,
+        connection=connection,
     )
 
 

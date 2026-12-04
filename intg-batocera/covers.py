@@ -199,10 +199,10 @@ class CoverServer:
 
 
 def _jpeg(image: bytes) -> web.Response:
-    """Return a JPEG response the Remote may cache."""
+    """Return a cover the Remote may cache: JPEG, or PNG when the box gave a PNG."""
     return web.Response(
         body=image,
-        content_type="image/jpeg",
+        content_type="image/png" if image.startswith(b"\x89PNG") else "image/jpeg",
         headers={"Cache-Control": f"public, max-age={CACHE_SECONDS}"},
     )
 

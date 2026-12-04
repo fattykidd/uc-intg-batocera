@@ -43,6 +43,16 @@ SSH_KEEPALIVE = 15
 """Seconds between SSH keepalives, so a box that went to sleep is noticed."""
 
 
+class Connection(StrEnum):
+    """How the driver reaches the box."""
+
+    MQTT = "mqtt"
+    """Through vjt's ha-batocera helper and an MQTT broker."""
+
+    ES = "es"
+    """Over SSH alone, through EmulationStation's web API on the box."""
+
+
 class PowerOffMode(StrEnum):
     """What the power button does when the box is on."""
 
@@ -55,13 +65,13 @@ class DeviceConfig:
     """Configuration saved for one Batocera box after setup."""
 
     identifier: str
-    """Unique id for this box, built from the topic prefix and device name."""
+    """Unique id for this box, built from how it is reached and its device name."""
 
     name: str
     """Friendly name shown on the Remote."""
 
-    broker_host: str
-    """MQTT broker address, e.g. the Home Assistant box's IP."""
+    broker_host: str = ""
+    """MQTT broker address, e.g. the Home Assistant box's IP; unused over SSH alone."""
 
     broker_port: int = DEFAULT_MQTT_PORT
     """MQTT broker port."""
@@ -89,6 +99,14 @@ class DeviceConfig:
 
     power_off_mode: str = PowerOffMode.SHUTDOWN
     """What the power button does: shut down, or sleep (needs SSH)."""
+
+    connection: str = Connection.MQTT
+    """How the box is reached: through ha-batocera and MQTT, or over SSH alone."""
+
+    @property
+    def peer_host(self) -> str:
+        """Return the address the driver talks to: the broker, or the box itself over SSH."""
+        return self.box_host if self.connection == Connection.ES else self.broker_host
 
     @property
     def ssh_enabled(self) -> bool:

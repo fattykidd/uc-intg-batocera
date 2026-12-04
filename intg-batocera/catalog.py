@@ -45,6 +45,8 @@ class Game:
     has_cover: bool
     last_played: str
     """EmulationStation's local time, such as 20261102T183000; empty if never."""
+    path: str = ""
+    """The ROM's path on the box; only known through EmulationStation's web API."""
 
 
 class Catalog:
@@ -66,19 +68,29 @@ class Catalog:
         except ValueError:
             _LOG.warning("catalog/index is not valid JSON, keeping the old one")
             return
-        systems = {}
+        systems = []
         for entry in entries if isinstance(entries, list) else []:
             if isinstance(entry, dict) and entry.get("name"):
                 name = str(entry["name"])
-                systems[name] = System(
-                    name=name,
-                    full_name=str(entry.get("fullname") or name),
-                    count=_int(entry.get("count")),
-                    hash=str(entry.get("hash", "")),
+                systems.append(
+                    System(
+                        name=name,
+                        full_name=str(entry.get("fullname") or name),
+                        count=_int(entry.get("count")),
+                        hash=str(entry.get("hash", "")),
+                    )
                 )
-        self._systems = systems
-        for gone in set(self._games) - set(systems):
+        self.set_systems(systems)
+
+    def set_systems(self, systems: list[System]) -> None:
+        """Replace the list of systems, dropping the games of systems that went away."""
+        self._systems = {system.name: system for system in systems}
+        for gone in set(self._games) - set(self._systems):
             del self._games[gone]
+
+    def set_games(self, system: str, games: list[Game]) -> None:
+        """Replace one system's games."""
+        self._games[system] = sorted(games, key=lambda game: game.name.casefold())
 
     def update_system(self, name: str, payload: bytes) -> None:
         """Replace one system's games from catalog/system/<name>; empty clears it."""
@@ -90,10 +102,7 @@ class Catalog:
         except (OSError, EOFError, ValueError):
             _LOG.warning("catalog/system/%s could not be read, keeping the old one", name)
             return
-        self._games[name] = sorted(
-            (game for row in rows if (game := _game_from_row(name, row)) is not None),
-            key=lambda game: game.name.casefold(),
-        )
+        self.set_games(name, [game for row in rows if (game := _game_from_row(name, row)) is not None])
 
     # =========================================================================
     # Questions from the browser
