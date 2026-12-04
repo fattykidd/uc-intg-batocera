@@ -15,10 +15,11 @@ from const import DeviceConfig
 from covers import cover_server
 from device import BatoceraDevice
 from media_player import BatoceraMediaPlayer
+from remote import BatoceraRemote
 from setup import BatoceraSetupFlow
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
-LOGGERS = ("driver", "device", "media_player", "setup", "covers", "shell")
+LOGGERS = ("driver", "device", "media_player", "remote", "setup", "covers", "shell")
 
 
 async def main() -> None:
@@ -30,7 +31,7 @@ async def main() -> None:
 
     driver = BaseIntegrationDriver(
         device_class=BatoceraDevice,
-        entity_classes=[BatoceraMediaPlayer],  # type: ignore[arg-type]
+        entity_classes=[BatoceraMediaPlayer, BatoceraRemote],  # type: ignore[arg-type]
     )
 
     driver.config_manager = BaseConfigManager(

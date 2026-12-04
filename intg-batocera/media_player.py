@@ -3,19 +3,19 @@ Media player entity for the Batocera box.
 
 Shows whether the box is off, idle, playing or paused, and what is playing.
 Turns the box on and off, stops games, sends the in-game hotkeys, and drives
-EmulationStation's menus with the d-pad: from the Remote's own buttons, and
-as simple commands to map to any button in an activity. The game browser
-comes in a later step.
+EmulationStation's menus with the d-pad: from the Remote's own media buttons,
+and as named simple commands to map to any button in an activity. The game
+browser comes in a later step.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
 
 import logging
-from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any
 
 import ucapi
+from commands import COMMAND_NAMES, Action, named_actions, open_menu, toggle_power
 from const import DeviceConfig, Hotkey, MenuInput
 from device import BatoceraCommandError, BatoceraDevice
 from ucapi import EntityTypes, media_player
@@ -50,7 +50,7 @@ BUTTON_HOTKEYS: dict[str, Hotkey] = {
     media_player.Commands.FUNCTION_YELLOW: Hotkey.PREVIOUS_SLOT,
     media_player.Commands.FUNCTION_BLUE: Hotkey.NEXT_SLOT,
 }
-"""The Remote's standard buttons and the in-game action each one sends."""
+"""The Remote's standard media buttons and the in-game action each one sends."""
 
 BUTTON_MENU_INPUTS: dict[str, MenuInput] = {
     media_player.Commands.CURSOR_UP: MenuInput.UP,
@@ -63,33 +63,7 @@ BUTTON_MENU_INPUTS: dict[str, MenuInput] = {
     media_player.Commands.CHANNEL_UP: MenuInput.PAGE_UP,
     media_player.Commands.CHANNEL_DOWN: MenuInput.PAGE_DOWN,
 }
-"""The Remote's standard buttons and the EmulationStation key each one presses."""
-
-SIMPLE_COMMAND_HOTKEYS: dict[str, Hotkey] = {
-    "PAUSE": Hotkey.PAUSE,
-    "EMULATOR_MENU": Hotkey.MENU,
-    "RESET": Hotkey.RESET,
-    "SAVE_STATE": Hotkey.SAVE_STATE,
-    "LOAD_STATE": Hotkey.RESTORE_STATE,
-    "NEXT_SLOT": Hotkey.NEXT_SLOT,
-    "PREVIOUS_SLOT": Hotkey.PREVIOUS_SLOT,
-    "REWIND": Hotkey.REWIND,
-    "FAST_FORWARD": Hotkey.FAST_FORWARD,
-    "INSERT_COIN": Hotkey.COIN,
-    "SCREENSHOT": Hotkey.SCREENSHOT,
-    "NEXT_DISC": Hotkey.NEXT_DISK,
-    "TOGGLE_BEZELS": Hotkey.BEZELS,
-}
-"""Named in-game commands offered for mapping to any button in an activity."""
-
-SIMPLE_COMMAND_MENU_INPUTS: dict[str, MenuInput] = {
-    "MAIN_MENU": MenuInput.MAIN_MENU,
-    "QUICK_MENU": MenuInput.QUICK_MENU,
-}
-"""Named EmulationStation commands offered for mapping to any button."""
-
-STOP_GAME = "STOP_GAME"
-"""Simple command that quits the running game, like the stop button."""
+"""The Remote's standard media buttons and the EmulationStation key each one presses."""
 
 
 class BatoceraMediaPlayer(MediaPlayerEntity):
@@ -98,7 +72,7 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
     def __init__(self, config_device: DeviceConfig, device_instance: BatoceraDevice):
         """Create the entity and follow the device's updates."""
         self._device = device_instance
-        self._actions = self._build_actions(device_instance)
+        self._actions = _build_actions(device_instance)
         entity_id = create_entity_id(EntityTypes.MEDIA_PLAYER, config_device.identifier)
         _LOG.debug("Initializing media player entity: %s", entity_id)
 
@@ -108,9 +82,7 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
             FEATURES,
             attributes={Attributes.STATE: device_instance.state},
             device_class=DeviceClasses.SET_TOP_BOX,
-            options={
-                media_player.Options.SIMPLE_COMMANDS: [*SIMPLE_COMMAND_HOTKEYS, *SIMPLE_COMMAND_MENU_INPUTS, STOP_GAME]
-            },
+            options={media_player.Options.SIMPLE_COMMANDS: COMMAND_NAMES},
             cmd_handler=self.handle_command,
         )
         self.subscribe_to_device(device_instance)
@@ -139,36 +111,21 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
             return err.status
         return ucapi.StatusCodes.OK
 
-    def _build_actions(self, device: BatoceraDevice) -> dict[str, Callable[[], Awaitable[None]]]:
-        """Map every command this entity answers to the device call that carries it out."""
-        actions: dict[str, Callable[[], Awaitable[None]]] = {
+
+def _build_actions(device: BatoceraDevice) -> dict[str, Action]:
+    """Map every command the media player answers to the device call behind it."""
+    actions = named_actions(device)
+    actions.update(
+        {
             media_player.Commands.ON: device.power_on,
             media_player.Commands.OFF: device.power_off,
-            media_player.Commands.TOGGLE: self._toggle,
+            media_player.Commands.TOGGLE: partial(toggle_power, device),
             media_player.Commands.STOP: device.stop_game,
-            STOP_GAME: device.stop_game,
-            media_player.Commands.MENU: self._menu,
+            media_player.Commands.MENU: partial(open_menu, device),
         }
-        for commands, send in (
-            (BUTTON_HOTKEYS, device.send_hotkey),
-            (SIMPLE_COMMAND_HOTKEYS, device.send_hotkey),
-            (BUTTON_MENU_INPUTS, device.send_menu_input),
-            (SIMPLE_COMMAND_MENU_INPUTS, device.send_menu_input),
-        ):
-            for command, key in commands.items():
-                actions[command] = partial(send, key)
-        return actions
-
-    async def _toggle(self) -> None:
-        """Turn the box on when it is off, and off otherwise."""
-        if self._device.state in (media_player.States.OFF, media_player.States.UNKNOWN):
-            await self._device.power_on()
-        else:
-            await self._device.power_off()
-
-    async def _menu(self) -> None:
-        """Open the emulator's menu in a game, or EmulationStation's main menu outside one."""
-        if self._device.in_game:
-            await self._device.send_hotkey(Hotkey.MENU)
-        else:
-            await self._device.send_menu_input(MenuInput.MAIN_MENU)
+    )
+    for command, hotkey in BUTTON_HOTKEYS.items():
+        actions[command] = partial(device.send_hotkey, hotkey)
+    for command, menu_input in BUTTON_MENU_INPUTS.items():
+        actions[command] = partial(device.send_menu_input, menu_input)
+    return actions
