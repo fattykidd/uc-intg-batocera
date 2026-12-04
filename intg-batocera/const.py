@@ -36,6 +36,9 @@ disk is half-written.
 """
 
 
+LAUNCH_WAKE_TIMEOUT = 120.0
+"""Seconds a launch waits for a box it has just woken to be ready."""
+
 SSH_KEEPALIVE = 15
 """Seconds between SSH keepalives, so a box that went to sleep is noticed."""
 
@@ -208,6 +211,7 @@ class RequestOp(StrEnum):
     LAUNCH = "launch"
     SHUTDOWN = "shutdown"
     COVER = "cover"
+    PAUSE = "pause"
     REFRESH = "refresh"
 
 
@@ -220,6 +224,7 @@ class RequestError(StrEnum):
     LOCKED = "locked"
     BUSY = "busy"
     NOT_PLAYING = "not_playing"
+    NOT_PAUSABLE = "not_pausable"
     ES_UNREACHABLE = "es_unreachable"
     SHUTTING_DOWN = "shutting_down"
     FAILED = "failed"

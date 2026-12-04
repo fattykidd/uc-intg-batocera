@@ -9,6 +9,8 @@ helper's retained messages into the state the entities show.
 """
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import secrets
@@ -18,7 +20,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import aiomqtt
+from catalog import Catalog
 from const import (
+    LAUNCH_WAKE_TIMEOUT,
     REQUEST_TIMEOUT,
     SLEEP_COMMAND,
     Availability,
@@ -71,13 +75,6 @@ class BoxStatus:
     game_id: str = ""
     paused: bool = False
     network: dict[str, Any] = field(default_factory=dict)
-    system_names: dict[str, str] = field(default_factory=dict)
-    """Short system name to full name, from catalog/index."""
-
-    @property
-    def system_full_name(self) -> str:
-        """Return the running system's full name, or its short name if unknown."""
-        return self.system_names.get(self.system, self.system)
 
 
 class BatoceraDevice(PersistentConnectionDevice):
@@ -103,6 +100,9 @@ class BatoceraDevice(PersistentConnectionDevice):
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._shell = BoxShell()
         self.status = BoxStatus()
+        self.catalog = Catalog()
+        self._background: set[asyncio.Task[None]] = set()
+        cover_server.register_box(self.identifier, self.fetch_cover)
 
     # =========================================================================
     # Identity
@@ -160,7 +160,7 @@ class BatoceraDevice(PersistentConnectionDevice):
         return MediaPlayerAttributes(
             STATE=self.state,
             MEDIA_TITLE=self.status.game if playing else "",
-            MEDIA_ARTIST=self.status.system_full_name if playing else "",
+            MEDIA_ARTIST=self.catalog.full_name(self.status.system) if playing else "",
             MEDIA_IMAGE_URL=cover_server.now_playing_url(self.identifier, self._config.broker_host) if playing else "",
         )
 
@@ -204,6 +204,73 @@ class BatoceraDevice(PersistentConnectionDevice):
         except aiomqtt.MqttError as err:
             raise BatoceraCommandError(f"Could not send stop: {err}", StatusCodes.SERVICE_UNAVAILABLE) from err
         _LOG.info("[%s] Stopping the game", self.log_id)
+
+    def game_cover_url(self, system: str, game_id: str) -> str:
+        """Return the link the Remote loads a game's cover from."""
+        return cover_server.game_cover_url(self.identifier, system, game_id, self._config.broker_host)
+
+    async def toggle_pause(self) -> None:
+        """Pause or resume the running game, through the helper so its paused status stays right."""
+        if not self.in_game:
+            raise BatoceraCommandError("No game is running", StatusCodes.CONFLICT)
+        answer = await self._request(RequestOp.PAUSE, paused=not self.status.paused)
+        self.status.paused = bool(answer.get("paused", not self.status.paused))
+        self.push_update()
+
+    async def launch_game(self, system: str, game_id: str) -> None:
+        """
+        Launch a game from the catalog, waking the box first if it is off or asleep.
+
+        A woken box takes a while to be ready, so that launch finishes in the
+        background and the Remote gets its answer straight away.
+        """
+        game = self.catalog.game(system, game_id)
+        if game is None:
+            raise BatoceraCommandError(f"No game {game_id} in {system}", StatusCodes.NOT_FOUND)
+        if self.state in (media_player.States.OFF, media_player.States.UNKNOWN):
+            await self.power_on()
+            self._run_in_background(self._launch_when_ready(system, game_id, game.name))
+            return
+        await self._request(RequestOp.LAUNCH, system=system, game=game_id)
+        _LOG.info("[%s] Launching %s", self.log_id, game.name)
+
+    async def fetch_cover(self, system: str, game_id: str) -> bytes | None:
+        """
+        Ask the box for a game's cover, for the cover server.
+
+        :return: the JPEG; b"" when the box has none; None when it cannot be asked now
+        """
+        try:
+            answer = await self._request(RequestOp.COVER, system=system, game=game_id)
+        except BatoceraCommandError as err:
+            if err.status == StatusCodes.NOT_FOUND:
+                return b""
+            _LOG.debug("[%s] Cover for %s/%s not available now: %s", self.log_id, system, game_id, err)
+            return None
+        try:
+            return base64.b64decode(str(answer.get("jpeg", "")), validate=True)
+        except (binascii.Error, ValueError):
+            _LOG.warning("[%s] Cover for %s/%s was not valid base64", self.log_id, system, game_id)
+            return b""
+
+    async def _launch_when_ready(self, system: str, game_id: str, name: str) -> None:
+        """Wait for a woken box to be idle in EmulationStation, then launch."""
+        try:
+            async with asyncio.timeout(LAUNCH_WAKE_TIMEOUT):
+                while self.state != media_player.States.ON:
+                    await asyncio.sleep(1)
+            await self._request(RequestOp.LAUNCH, system=system, game=game_id)
+            _LOG.info("[%s] Launching %s after waking the box", self.log_id, name)
+        except TimeoutError:
+            _LOG.error("[%s] The box did not wake in time to launch %s", self.log_id, name)
+        except BatoceraCommandError as err:
+            _LOG.error("[%s] Could not launch %s after waking the box: %s", self.log_id, name, err)
+
+    def _run_in_background(self, coroutine: Any) -> None:
+        """Run a task the Remote does not wait for, keeping a reference until it ends."""
+        task = asyncio.create_task(coroutine)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     async def send_hotkey(self, hotkey: Hotkey) -> None:
         """Send an in-game action, such as pause or save state, over SSH."""
@@ -335,7 +402,11 @@ class BatoceraDevice(PersistentConnectionDevice):
         if subtopic == Topic.COVER:
             cover_server.set_now_playing(self.identifier, bytes(raw))
             _LOG.debug("[%s] cover: %d bytes", self.log_id, len(raw))
-        elif subtopic.startswith((f"{Topic.CATALOG_SYSTEM}/", f"{Topic.CATALOG_LOGO}/")):
+        elif subtopic.startswith(f"{Topic.CATALOG_SYSTEM}/"):
+            _LOG.debug("[%s] %s: %d bytes", self.log_id, subtopic, len(raw))
+            self.catalog.update_system(subtopic.removeprefix(f"{Topic.CATALOG_SYSTEM}/"), bytes(raw))
+            return
+        elif subtopic.startswith(f"{Topic.CATALOG_LOGO}/"):
             _LOG.debug("[%s] %s: %d bytes", self.log_id, subtopic, len(raw))
             return
         else:
@@ -372,11 +443,7 @@ class BatoceraDevice(PersistentConnectionDevice):
             case Topic.NETWORK:
                 status.network = _json_object(text)
             case Topic.CATALOG_INDEX:
-                status.system_names = {
-                    entry["name"]: entry.get("fullname") or entry["name"]
-                    for entry in _json_list(text)
-                    if isinstance(entry, dict) and "name" in entry
-                }
+                self.catalog.update_index(text)
             case _:
                 return False
         return True
@@ -385,7 +452,7 @@ class BatoceraDevice(PersistentConnectionDevice):
 def _status_for(error: str) -> StatusCodes:
     """Pick the status the Remote is told for an error code from the box."""
     match error:
-        case RequestError.LOCKED | RequestError.BUSY | RequestError.SHUTTING_DOWN:
+        case RequestError.LOCKED | RequestError.BUSY | RequestError.SHUTTING_DOWN | RequestError.NOT_PAUSABLE:
             return StatusCodes.CONFLICT
         case RequestError.UNKNOWN_GAME | RequestError.NO_COVER | RequestError.NOT_PLAYING:
             return StatusCodes.NOT_FOUND
@@ -406,12 +473,3 @@ def _json_object(text: str) -> dict[str, Any]:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
-
-
-def _json_list(text: str) -> list[Any]:
-    """Parse a JSON list, or return an empty list."""
-    try:
-        value = json.loads(text) if text else []
-    except ValueError:
-        return []
-    return value if isinstance(value, list) else []

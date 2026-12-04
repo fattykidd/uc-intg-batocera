@@ -4,8 +4,8 @@ Media player entity for the Batocera box.
 Shows whether the box is off, idle, playing or paused, and what is playing.
 Turns the box on and off, stops games, sends the in-game hotkeys, and drives
 EmulationStation's menus with the d-pad: from the Remote's own media buttons,
-and as named simple commands to map to any button in an activity. The game
-browser comes in a later step.
+and as named simple commands to map to any button in an activity. Browses the
+box's games, with covers, and launches the one tapped.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any
 
 import ucapi
+from browser import browse, game_from_media_id
 from commands import COMMAND_NAMES, Action, named_actions, open_menu, toggle_power
 from const import DeviceConfig, Hotkey, MenuInput
 from device import BatoceraCommandError, BatoceraDevice
@@ -39,10 +40,11 @@ FEATURES = [
     media_player.Features.DPAD,
     media_player.Features.CONTEXT_MENU,
     media_player.Features.CHANNEL_SWITCHER,
+    media_player.Features.BROWSE_MEDIA,
+    media_player.Features.PLAY_MEDIA,
 ]
 
 BUTTON_HOTKEYS: dict[str, Hotkey] = {
-    media_player.Commands.PLAY_PAUSE: Hotkey.PAUSE,
     media_player.Commands.REWIND: Hotkey.REWIND,
     media_player.Commands.FAST_FORWARD: Hotkey.FAST_FORWARD,
     media_player.Commands.FUNCTION_RED: Hotkey.SAVE_STATE,
@@ -100,6 +102,8 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
     ) -> ucapi.StatusCodes:
         """Carry out a command from the Remote."""
         _LOG.debug("Command %s %s", cmd_id, params or "")
+        if cmd_id == media_player.Commands.PLAY_MEDIA:
+            return await self._play_media(params or {})
         action = self._actions.get(cmd_id)
         if action is None:
             _LOG.warning("Command %s is not supported yet", cmd_id)
@@ -108,6 +112,24 @@ class BatoceraMediaPlayer(MediaPlayerEntity):
             await action()
         except BatoceraCommandError as err:
             _LOG.error("Command %s failed: %s", cmd_id, err)
+            return err.status
+        return ucapi.StatusCodes.OK
+
+    async def browse(self, options: media_player.BrowseOptions) -> media_player.BrowseResults | ucapi.StatusCodes:
+        """Answer a browse request from the Remote's media browser."""
+        _LOG.debug("Browse %s, page %d", options.media_id or "root", options.paging.page)
+        return browse(self._device, options)
+
+    async def _play_media(self, params: dict[str, Any]) -> ucapi.StatusCodes:
+        """Launch the game tapped in the browser."""
+        game = game_from_media_id(str(params.get("media_id", "")))
+        if game is None:
+            _LOG.warning("Cannot play %s: not a game", params.get("media_id"))
+            return ucapi.StatusCodes.BAD_REQUEST
+        try:
+            await self._device.launch_game(*game)
+        except BatoceraCommandError as err:
+            _LOG.error("Launching %s failed: %s", params.get("media_id"), err)
             return err.status
         return ucapi.StatusCodes.OK
 
@@ -120,6 +142,7 @@ def _build_actions(device: BatoceraDevice) -> dict[str, Action]:
             media_player.Commands.ON: device.power_on,
             media_player.Commands.OFF: device.power_off,
             media_player.Commands.TOGGLE: partial(toggle_power, device),
+            media_player.Commands.PLAY_PAUSE: device.toggle_pause,
             media_player.Commands.STOP: device.stop_game,
             media_player.Commands.MENU: partial(open_menu, device),
         }

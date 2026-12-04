@@ -19,7 +19,6 @@ Action = Callable[[], Awaitable[None]]
 """A device call with nothing left to fill in."""
 
 HOTKEY_COMMANDS: dict[str, Hotkey] = {
-    "PAUSE": Hotkey.PAUSE,
     "EMULATOR_MENU": Hotkey.MENU,
     "RESET": Hotkey.RESET,
     "SAVE_STATE": Hotkey.SAVE_STATE,
@@ -52,16 +51,20 @@ MENU_INPUT_COMMANDS: dict[str, MenuInput] = {
 STOP_GAME = "STOP_GAME"
 """Quits the running game cleanly."""
 
+PAUSE = "PAUSE"
+"""Pauses or resumes the game, through the helper so its paused status stays right."""
+
 MENU = "MENU"
 """The emulator's menu in a game, EmulationStation's main menu outside one."""
 
-COMMAND_NAMES: list[str] = [*HOTKEY_COMMANDS, *MENU_INPUT_COMMANDS, STOP_GAME, MENU]
+COMMAND_NAMES: list[str] = [PAUSE, *HOTKEY_COMMANDS, *MENU_INPUT_COMMANDS, STOP_GAME, MENU]
 """Every named command, in the order they are listed on the Remote."""
 
 
 def named_actions(device: BatoceraDevice) -> dict[str, Action]:
     """Return the device call behind every named command."""
     actions: dict[str, Action] = {
+        PAUSE: device.toggle_pause,
         STOP_GAME: device.stop_game,
         MENU: partial(open_menu, device),
     }

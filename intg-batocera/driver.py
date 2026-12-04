@@ -19,7 +19,7 @@ from remote import BatoceraRemote
 from setup import BatoceraSetupFlow
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
-LOGGERS = ("driver", "device", "media_player", "remote", "setup", "covers", "shell")
+LOGGERS = ("driver", "device", "media_player", "remote", "setup", "covers", "shell", "catalog")
 
 
 async def main() -> None:
