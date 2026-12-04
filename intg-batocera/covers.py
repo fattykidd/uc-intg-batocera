@@ -9,6 +9,8 @@ covers as image data over MQTT. This small web server hands them out:
 - /cover/<box id>/<system>/<game id>.jpg: a game's cover for the browser. The
   first request asks the box for it; after that it is served from a cache on
   disk, so each cover crosses the network once.
+- /logo/<box id>/<system>.png: a system's logo as a square tile, made from
+  the logo the box publishes (see logos.py).
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
@@ -54,6 +56,7 @@ class CoverServer:
         self._host_override = os.getenv("COVER_HTTP_HOST", "").strip()
         self._cache_dir = Path(os.getenv("UC_CONFIG_HOME", ".")) / "covers"
         self._now_playing: dict[str, bytes] = {}
+        self._logos: dict[tuple[str, str], bytes] = {}
         self._fetchers: dict[str, CoverFetcher] = {}
         self._no_cover: set[tuple[str, str, str]] = set()
         self._in_flight: dict[tuple[str, str, str], asyncio.Task[bytes | None]] = {}
@@ -65,6 +68,7 @@ class CoverServer:
         app = web.Application()
         app.router.add_get("/cover/{box_id}/now.jpg", self._handle_now_playing)
         app.router.add_get("/cover/{box_id}/{system}/{game_id}.jpg", self._handle_game)
+        app.router.add_get("/logo/{box_id}/{system}.png", self._handle_logo)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
         await web.TCPSite(self._runner, "0.0.0.0", self._port).start()
@@ -91,6 +95,13 @@ class CoverServer:
         else:
             self._now_playing.pop(box_id, None)
 
+    def set_logo(self, box_id: str, system: str, tile: bytes | None) -> None:
+        """Store a system's logo tile; None clears it."""
+        if tile:
+            self._logos[(box_id, system)] = tile
+        else:
+            self._logos.pop((box_id, system), None)
+
     # =========================================================================
     # Links for the Remote
     # =========================================================================
@@ -114,6 +125,14 @@ class CoverServer:
     def game_cover_url(self, box_id: str, system: str, game_id: str, reachable_via: str) -> str:
         """Return the link to a game's cover for the browser."""
         return f"{self._base_url(reachable_via)}/cover/{box_id}/{system}/{game_id}.jpg"
+
+    def system_logo_url(self, box_id: str, system: str, reachable_via: str) -> str | None:
+        """Return the link to a system's logo tile, or None when there is none."""
+        tile = self._logos.get((box_id, system))
+        if not tile:
+            return None
+        fingerprint = hashlib.sha1(tile, usedforsecurity=False).hexdigest()[:12]
+        return f"{self._base_url(reachable_via)}/logo/{box_id}/{system}.png?v={fingerprint}"
 
     def _base_url(self, reachable_via: str) -> str:
         """Return http://<this server>:<port>, with the address the Remote can reach."""
@@ -151,6 +170,17 @@ class CoverServer:
             raise web.HTTPNotFound()
         await asyncio.to_thread(_write_file, path, image)
         return _jpeg(image)
+
+    async def _handle_logo(self, request: web.Request) -> web.Response:
+        """Serve a system's logo tile."""
+        tile = self._logos.get((request.match_info["box_id"], request.match_info["system"]))
+        if not tile:
+            raise web.HTTPNotFound()
+        return web.Response(
+            body=tile,
+            content_type="image/png",
+            headers={"Cache-Control": f"public, max-age={CACHE_SECONDS}"},
+        )
 
     async def _fetch_once(self, key: tuple[str, str, str]) -> bytes | None:
         """Ask the box for a cover, sharing one request between Remotes asking at once."""

@@ -88,7 +88,8 @@ def _root_items(device: BatoceraDevice) -> list[BrowseMediaItem]:
         items.append(_directory(RECENT, "Recently played"))
     for system in catalog.systems():
         subtitle = f"{system.count} games" if system.count != 1 else "1 game"
-        items.append(_directory(f"{SYSTEM_PREFIX}{system.name}", system.full_name, subtitle))
+        logo = device.system_logo_url(system.name)
+        items.append(_directory(f"{SYSTEM_PREFIX}{system.name}", system.full_name, subtitle, logo))
     return items
 
 
@@ -100,8 +101,8 @@ def _folder_items(device: BatoceraDevice, system: str, path: str) -> list[Browse
     return items
 
 
-def _directory(media_id: str, title: str, subtitle: str | None = None) -> BrowseMediaItem:
-    """Return a folder the Remote can open."""
+def _directory(media_id: str, title: str, subtitle: str | None = None, thumbnail: str | None = None) -> BrowseMediaItem:
+    """Return a folder the Remote can open, with a picture when there is one."""
     return BrowseMediaItem(
         media_id=media_id,
         title=title[:255],
@@ -109,6 +110,7 @@ def _directory(media_id: str, title: str, subtitle: str | None = None) -> Browse
         media_class=MediaClass.DIRECTORY,
         can_browse=True,
         can_play=False,
+        thumbnail=thumbnail,
     )
 
 

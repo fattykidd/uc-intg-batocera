@@ -38,6 +38,7 @@ from const import (
     Topic,
 )
 from covers import cover_server
+from logos import render_logo_tile
 from shell import BoxShell, BoxShellError
 from ucapi import StatusCodes, media_player
 from ucapi_framework import BaseConfigManager, PersistentConnectionDevice
@@ -209,6 +210,10 @@ class BatoceraDevice(PersistentConnectionDevice):
         """Return the link the Remote loads a game's cover from."""
         return cover_server.game_cover_url(self.identifier, system, game_id, self._config.broker_host)
 
+    def system_logo_url(self, system: str) -> str | None:
+        """Return the link the Remote loads a system's logo from, or None when there is none."""
+        return cover_server.system_logo_url(self.identifier, system, self._config.broker_host)
+
     async def toggle_pause(self) -> None:
         """Pause or resume the running game, through the helper so its paused status stays right."""
         if not self.in_game:
@@ -265,6 +270,13 @@ class BatoceraDevice(PersistentConnectionDevice):
             _LOG.error("[%s] The box did not wake in time to launch %s", self.log_id, name)
         except BatoceraCommandError as err:
             _LOG.error("[%s] Could not launch %s after waking the box: %s", self.log_id, name, err)
+
+    async def _update_logo(self, system: str, data: bytes) -> None:
+        """Turn a system's logo into a tile for the browser, off the event loop."""
+        tile = await asyncio.to_thread(render_logo_tile, data) if data else None
+        cover_server.set_logo(self.identifier, system, tile)
+        if data and tile is None:
+            _LOG.info("[%s] The %s logo could not be drawn; the browser shows a folder instead", self.log_id, system)
 
     def _run_in_background(self, coroutine: Any) -> None:
         """Run a task the Remote does not wait for, keeping a reference until it ends."""
@@ -408,6 +420,7 @@ class BatoceraDevice(PersistentConnectionDevice):
             return
         elif subtopic.startswith(f"{Topic.CATALOG_LOGO}/"):
             _LOG.debug("[%s] %s: %d bytes", self.log_id, subtopic, len(raw))
+            self._run_in_background(self._update_logo(subtopic.removeprefix(f"{Topic.CATALOG_LOGO}/"), bytes(raw)))
             return
         else:
             text = raw.decode(errors="replace")
