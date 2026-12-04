@@ -39,6 +39,7 @@ from const import (
 )
 from covers import cover_server
 from logos import render_logo_tile
+from playtime import PlaytimeLog
 from shell import BoxShell, BoxShellError
 from ucapi import StatusCodes, media_player
 from ucapi_framework import BaseConfigManager, PersistentConnectionDevice
@@ -52,6 +53,9 @@ KEEPALIVE = 30
 
 BACKOFF_MAX = 60.0
 """Longest wait, in seconds, between reconnection attempts."""
+
+TICK_SECONDS = 60
+"""How often entities are refreshed during a game, so playtime keeps counting."""
 
 
 class BatoceraCommandError(Exception):
@@ -103,6 +107,8 @@ class BatoceraDevice(PersistentConnectionDevice):
         self.status = BoxStatus()
         self.catalog = Catalog()
         self._background: set[asyncio.Task[None]] = set()
+        self._ticker: asyncio.Task[None] | None = None
+        self.playtime = PlaytimeLog(self.identifier)
         cover_server.register_box(self.identifier, self.fetch_cover)
 
     # =========================================================================
@@ -154,6 +160,11 @@ class BatoceraDevice(PersistentConnectionDevice):
     def in_game(self) -> bool:
         """Tell whether a game is running, paused or not."""
         return self.state in (media_player.States.PLAYING, media_player.States.PAUSED)
+
+    @property
+    def playtime_minutes(self) -> int:
+        """Return the minutes played today, the running game included."""
+        return self.playtime.minutes_today(self.status.started_at if self.in_game else None)
 
     def get_device_attributes(self, entity_id: str) -> MediaPlayerAttributes:
         """Return the media player's attributes; empty text clears a field."""
@@ -271,6 +282,13 @@ class BatoceraDevice(PersistentConnectionDevice):
         except BatoceraCommandError as err:
             _LOG.error("[%s] Could not launch %s after waking the box: %s", self.log_id, name, err)
 
+    async def _tick(self) -> None:
+        """Refresh the entities once a minute during a game, so playtime keeps counting."""
+        while True:
+            await asyncio.sleep(TICK_SECONDS)
+            if self.in_game:
+                self.push_update()
+
     async def _update_logo(self, system: str, data: bytes) -> None:
         """Turn a system's logo into a tile for the browser, off the event loop."""
         tile = await asyncio.to_thread(render_logo_tile, data) if data else None
@@ -374,6 +392,8 @@ class BatoceraDevice(PersistentConnectionDevice):
             )
         )
         self._exit_stack = stack
+        if self._ticker is None or self._ticker.done():
+            self._ticker = asyncio.create_task(self._tick())
         await client.subscribe(f"{self._config.base_topic}/#", qos=1)
         _LOG.info(
             "[%s] Listening on %s/# at %s:%s",
@@ -391,6 +411,9 @@ class BatoceraDevice(PersistentConnectionDevice):
 
     async def close_connection(self) -> None:
         """Leave the broker cleanly, and close any SSH connection to the box."""
+        if self._ticker is not None:
+            self._ticker.cancel()
+            self._ticker = None
         await self._shell.close()
         if self._exit_stack is not None:
             stack, self._exit_stack = self._exit_stack, None
@@ -455,6 +478,8 @@ class BatoceraDevice(PersistentConnectionDevice):
                 status.paused = text == Switch.ON
             case Topic.NETWORK:
                 status.network = _json_object(text)
+            case Topic.LAST_SESSION:
+                self.playtime.add_session(_json_object(text))
             case Topic.CATALOG_INDEX:
                 self.catalog.update_index(text)
             case _:
