@@ -21,8 +21,10 @@ from ucapi.ui import (
     Buttons,
     EntityCommand,
     Size,
+    UiItem,
     UiPage,
     create_btn_mapping,
+    create_ui_icon,
     create_ui_text,
 )
 from ucapi_framework import create_entity_id
@@ -64,8 +66,8 @@ BUTTON_MAP: list[tuple[Buttons, str, str | None]] = [
 GAME_PAGE: list[tuple[str, str, int, int]] = [
     ("Save state", "SAVE_STATE", 0, 0),
     ("Load state", "LOAD_STATE", 2, 0),
-    ("◀ Slot", "PREVIOUS_SLOT", 0, 1),
-    ("Slot ▶", "NEXT_SLOT", 2, 1),
+    ("Prev slot", "PREVIOUS_SLOT", 0, 1),
+    ("Next slot", "NEXT_SLOT", 2, 1),
     ("Pause", "PAUSE", 0, 2),
     ("Menu", "EMULATOR_MENU", 2, 2),
     ("Rewind", "REWIND", 0, 3),
@@ -80,17 +82,22 @@ GAME_PAGE: list[tuple[str, str, int, int]] = [
 MENUS_PAGE: list[tuple[str, str, int, int, int]] = [
     ("Main menu", "MAIN_MENU", 0, 0, 2),
     ("Quick menu", "QUICK_MENU", 2, 0, 2),
-    ("▲", "UP", 1, 1, 2),
-    ("◀", "LEFT", 0, 2, 1),
+    ("uc:up-arrow-bold", "UP", 1, 1, 2),
+    ("uc:left-arrow", "LEFT", 0, 2, 1),
     ("OK", "OK", 1, 2, 2),
-    ("▶", "RIGHT", 3, 2, 1),
-    ("▼", "DOWN", 1, 3, 2),
+    ("uc:right-arrow", "RIGHT", 3, 2, 1),
+    ("uc:down-arrow-bold", "DOWN", 1, 3, 2),
     ("Back", "BACK", 0, 4, 2),
     ("Stop game", "STOP_GAME", 2, 4, 2),
     ("Page up", "PAGE_UP", 0, 5, 2),
     ("Page down", "PAGE_DOWN", 2, 5, 2),
 ]
-"""EmulationStation page: label, command, column, row, width."""
+"""
+EmulationStation page: label or icon, command, column, row, width.
+
+Arrows are the Remote's own icons (uc:...), as in Unfolded Circle's example
+driver: its font has no arrow characters.
+"""
 
 
 class BatoceraRemote(RemoteEntity):
@@ -212,11 +219,17 @@ def _ui_pages() -> list[UiPage]:
     game_items = [
         create_ui_text(label, x, y, Size(2, 1), remote.create_send_cmd(command)) for label, command, x, y in GAME_PAGE
     ]
-    menu_items = [
-        create_ui_text(label, x, y, Size(width, 1), remote.create_send_cmd(command))
-        for label, command, x, y, width in MENUS_PAGE
-    ]
+    menu_items = [_page_item(label, command, x, y, width) for label, command, x, y, width in MENUS_PAGE]
     return [
         UiPage("game", "Game", grid=Size(4, 6), items=game_items),
         UiPage("menus", "Menus", grid=Size(4, 6), items=menu_items),
     ]
+
+
+def _page_item(label: str, command: str, x: int, y: int, width: int) -> UiItem:
+    """Return a page button: the Remote's own icon for uc:... names, text otherwise."""
+    size = Size(width, 1)
+    send = remote.create_send_cmd(command)
+    if label.startswith("uc:"):
+        return create_ui_icon(label, x, y, size, send)
+    return create_ui_text(label, x, y, size, send)
