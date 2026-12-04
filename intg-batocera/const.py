@@ -170,6 +170,32 @@ class Hotkey(StrEnum):
         return f"hotkeygen --send {self.value}"
 
 
+class MenuInput(StrEnum):
+    """
+    EmulationStation menu inputs, sent to its /input web call on the box itself.
+
+    Sent from the box (over SSH) to localhost, which EmulationStation always
+    accepts, so public web access can stay off. OK is b and back is a, matching
+    Batocera's default Nintendo-style layout.
+    """
+
+    UP = "up"
+    DOWN = "down"
+    LEFT = "left"
+    RIGHT = "right"
+    OK = "b"
+    BACK = "a"
+    MAIN_MENU = "start"
+    QUICK_MENU = "select"
+    PAGE_UP = "pageup"
+    PAGE_DOWN = "pagedown"
+
+    @property
+    def shell_command(self) -> str:
+        """Return the command that presses this input on the box."""
+        return f"curl -s -f -X POST http://localhost:1234/input -d {self.value}"
+
+
 class Command(StrEnum):
     """Payloads accepted on the cmd topic."""
 

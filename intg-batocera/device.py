@@ -26,6 +26,7 @@ from const import (
     Command,
     DeviceConfig,
     Hotkey,
+    MenuInput,
     PowerOffMode,
     RequestError,
     RequestOp,
@@ -214,6 +215,21 @@ class BatoceraDevice(PersistentConnectionDevice):
             )
         await self._run_on_box(hotkey.shell_command)
         _LOG.info("[%s] Sent %s", self.log_id, hotkey)
+
+    async def send_menu_input(self, menu_input: MenuInput) -> None:
+        """Press a key in EmulationStation's menus, such as up or OK, over SSH."""
+        if self.in_game:
+            raise BatoceraCommandError(
+                "A game is running: menu keys only work in EmulationStation", StatusCodes.CONFLICT
+            )
+        if self.state != media_player.States.ON:
+            raise BatoceraCommandError("The box is not on", StatusCodes.SERVICE_UNAVAILABLE)
+        if not self._config.ssh_enabled:
+            raise BatoceraCommandError(
+                "Menu navigation needs SSH, which is not set up", StatusCodes.SERVICE_UNAVAILABLE
+            )
+        await self._run_on_box(menu_input.shell_command)
+        _LOG.debug("[%s] Pressed %s", self.log_id, menu_input.name)
 
     async def _run_on_box(self, command: str) -> str:
         """Run a command on the box over SSH."""
