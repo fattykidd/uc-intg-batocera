@@ -18,13 +18,13 @@ uv sync
 
 Run the existing code checks on a local developer machine:
 
-> **Note:** Replace `intg-template` with your integration folder name.
+
 
 ```shell
-uv run python -m pylint intg-template
-uv run python -m flake8 intg-template --count --show-source --statistics
-uv run python -m isort intg-template/. --check --verbose
-uv run python -m black intg-template --check --verbose --line-length 120
+uv run python -m pylint intg-batocera
+uv run python -m flake8 intg-batocera --count --show-source --statistics
+uv run python -m isort intg-batocera/. --check --verbose
+uv run python -m black intg-batocera --check --verbose --line-length 120
 ```
 
 Linting integration in PyCharm/IntelliJ IDEA:
@@ -33,7 +33,7 @@ Linting integration in PyCharm/IntelliJ IDEA:
 
 ### Format Code
 ```shell
-uv run python -m black intg-template --line-length 120
+uv run python -m black intg-batocera --line-length 120
 ```
 
 PyCharm/IntelliJ IDEA integration:
@@ -46,5 +46,5 @@ PyCharm/IntelliJ IDEA integration:
 ### Sort Imports
 
 ```shell
-uv run python -m isort intg-template/.
+uv run python -m isort intg-batocera/.
 ```

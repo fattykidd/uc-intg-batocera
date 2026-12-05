@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
-# TODO: Update the path if you rename the intg-template folder.
+set -eintg-batocera
+
 cd /app
 exec python -u intg-batocera/driver.py

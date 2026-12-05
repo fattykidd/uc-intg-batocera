@@ -13,7 +13,7 @@ name: "Build & Release"
         type: string
 
 env:
-  INTG_NAME: template # TODO: Change to your integration name (folder name)
+  INTG_NAME: batocera
 
 defaults:
   run:
