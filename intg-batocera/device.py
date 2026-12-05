@@ -257,10 +257,10 @@ class BatoceraDevice(PersistentConnectionDevice):
     # Shared with the links
     # =========================================================================
 
-    async def run_on_box(self, command: str) -> str:
-        """Run a command on the box over SSH and return its text output."""
+    async def run_on_box(self, command: str, *, quiet: bool = False) -> str:
+        """Run a command on the box over SSH and return its text output; quiet leaves it out of the log."""
         try:
-            return await self._shell.run(self._config, command)
+            return await self._shell.run(self._config, command, quiet=quiet)
         except BoxShellError as err:
             raise _command_error(err) from err
 

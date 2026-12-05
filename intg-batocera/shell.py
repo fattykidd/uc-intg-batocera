@@ -36,7 +36,7 @@ class BoxShell:
         self._login: tuple[str, str, str] | None = None
         self._lock = asyncio.Lock()
 
-    async def run(self, config: DeviceConfig, command: str) -> str:
+    async def run(self, config: DeviceConfig, command: str, *, quiet: bool = False) -> str:
         """
         Run one command on the box and return what it printed, as text.
 
@@ -44,17 +44,20 @@ class BoxShell:
         a new setup is picked up: the old connection is closed and a new one
         opened with the new login.
 
+        Routine commands repeated every few seconds pass quiet=True, so the log
+        shows only what happens; their failures are still reported.
+
         :raises BoxShellError: the box cannot be reached, refuses the login, or
             the command fails
         """
-        return str(await self._run(config, command, text=True))
+        return str(await self._run(config, command, text=True, quiet=quiet))
 
     async def run_bytes(self, config: DeviceConfig, command: str) -> bytes:
         """Run one command on the box and return what it printed, as bytes (for images)."""
-        output = await self._run(config, command, text=False)
+        output = await self._run(config, command, text=False, quiet=False)
         return output if isinstance(output, bytes) else output.encode()
 
-    async def _run(self, config: DeviceConfig, command: str, text: bool) -> bytes | str:
+    async def _run(self, config: DeviceConfig, command: str, text: bool, quiet: bool) -> bytes | str:
         """Run a command, reconnecting once if the kept connection went stale."""
         login = (config.box_host, config.ssh_username, config.ssh_password)
         async with self._lock:
@@ -63,7 +66,7 @@ class BoxShell:
                 self._login = login
             for attempt in (1, 2):
                 try:
-                    return await self._run_once(config, command, text)
+                    return await self._run_once(config, command, text, quiet)
                 except (asyncssh.PermissionDenied, asyncssh.ProcessError) as err:
                     raise _error(config, command, err) from err
                 except (OSError, asyncssh.Error, TimeoutError) as err:
@@ -78,7 +81,7 @@ class BoxShell:
         async with self._lock:
             await self._close_connection()
 
-    async def _run_once(self, config: DeviceConfig, command: str, text: bool) -> bytes | str:
+    async def _run_once(self, config: DeviceConfig, command: str, text: bool, quiet: bool) -> bytes | str:
         """Run a command on the current connection, opening one if needed."""
         async with asyncio.timeout(SSH_TIMEOUT):
             if self._connection is None:
@@ -90,7 +93,8 @@ class BoxShell:
                     keepalive_interval=SSH_KEEPALIVE,
                 )
             result = await self._connection.run(command, check=True, encoding="utf-8" if text else None)
-        _LOG.debug("Ran on %s: %s", config.box_host, command)
+        if not quiet:
+            _LOG.debug("Ran on %s: %s", config.box_host, command)
         output = result.stdout
         if text:
             return str(output or "")

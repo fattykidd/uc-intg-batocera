@@ -121,7 +121,7 @@ class EsLink(BoxLink):
         missed = 0
         while not self._going_down.is_set():
             try:
-                running = _json(await self._es_text("/runningGame"))
+                running = _json(await self._es_text("/runningGame", quiet=True))
                 missed = 0
             except BatoceraCommandError as err:
                 missed += 1
@@ -335,9 +335,9 @@ class EsLink(BoxLink):
     # Talking to EmulationStation
     # =========================================================================
 
-    async def _es_text(self, path: str) -> str:
-        """GET a path from EmulationStation on the box, as text."""
-        return await self.device.run_on_box(f"curl -s -f -m 10 {shlex.quote(ES_URL + path)}")
+    async def _es_text(self, path: str, *, quiet: bool = False) -> str:
+        """GET a path from EmulationStation on the box, as text; quiet leaves routine polls out of the log."""
+        return await self.device.run_on_box(f"curl -s -f -m 10 {shlex.quote(ES_URL + path)}", quiet=quiet)
 
     async def _es_bytes(self, path: str) -> bytes:
         """GET a path from EmulationStation on the box, as bytes; b"" when it has nothing there."""
