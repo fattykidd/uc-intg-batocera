@@ -1,4 +1,4 @@
-# Integration Template Changelog
+# Batocera Integration Changelog
 
 All notable changes to this project will be documented in this file.
 
@@ -11,12 +11,10 @@ _Changes in the next release_
 
 ---
 
-## v0.1.0 - 2025-12-03
+## v0.1.0 - 2026-12-04
 ### Added
-- Initial template release based on ucapi-framework.
-- Media player entity template with common features.
-- Device communication template with connection management.
-- Setup flow with manual device entry.
-- mDNS device discovery template.
-- Docker and Docker Compose configurations.
-- Development environment with core-simulator.
+- Initial release based on ucapi-framework.
+- Media Player entity for box art and media browsing.
+- Remote entity premapped with all commands 
+- Currently playing title and system sensors
+- Tested on my personal minipc running Batocera 44
