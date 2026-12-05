@@ -1,112 +1,98 @@
 """
-Media Player Entity.
+Media player entity for the Batocera box.
 
-This module defines the media player entity for your device. The media player
-entity handles playback controls, source selection, and volume management.
-
-TODO: Customize this for your specific device's capabilities.
+Shows whether the box is off, idle, playing or paused, and what is playing.
+Turns the box on and off, stops games, sends the in-game hotkeys, and drives
+EmulationStation's menus with the d-pad: from the Remote's own media buttons,
+and as named simple commands to map to any button in an activity. Browses the
+box's games, with covers, and launches the one tapped.
 
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
 
 import logging
+from functools import partial
 from typing import Any
 
 import ucapi
-from ucapi import media_player, EntityTypes
-from ucapi.media_player import DeviceClasses, Attributes
-
-import device
-from const import DeviceConfig
-from ucapi_framework import create_entity_id, MediaPlayerEntity
+from browser import browse, game_from_media_id
+from commands import COMMAND_NAMES, Action, named_actions, open_menu, toggle_power
+from const import DeviceConfig, Hotkey, MenuInput
+from device import BatoceraDevice
+from status import BatoceraCommandError
+from ucapi import EntityTypes, media_player
+from ucapi.media_player import Attributes, DeviceClasses
+from ucapi_framework import MediaPlayerEntity, create_entity_id
 
 _LOG = logging.getLogger(__name__)
 
-# TODO: Define the features your device supports
-# Available features:
-#   ON_OFF, TOGGLE, VOLUME, VOLUME_UP_DOWN, MUTE, MUTE_TOGGLE,
-#   PLAY_PAUSE, STOP, NEXT, PREVIOUS, FAST_FORWARD, REWIND,
-#   REPEAT, SHUFFLE, SEEK, MEDIA_DURATION, MEDIA_POSITION,
-#   MEDIA_TITLE, MEDIA_ARTIST, MEDIA_ALBUM, MEDIA_IMAGE_URL,
-#   MEDIA_TYPE, DPAD, NUMPAD, HOME, MENU, CONTEXT_MENU,
-#   GUIDE, INFO, COLOR_BUTTONS, CHANNEL_SWITCHER, SELECT_SOURCE,
-#   SELECT_SOUND_MODE, EJECT, OPEN_CLOSE, AUDIO_TRACK,
-#   SUBTITLE, RECORD, SETTINGS
 FEATURES = [
+    media_player.Features.MEDIA_TITLE,
+    media_player.Features.MEDIA_ARTIST,
+    media_player.Features.MEDIA_IMAGE_URL,
     media_player.Features.ON_OFF,
     media_player.Features.TOGGLE,
-    # TODO: Add features your device supports
-    # media_player.Features.VOLUME,
-    # media_player.Features.VOLUME_UP_DOWN,
-    # media_player.Features.MUTE,
-    # media_player.Features.DPAD,
-    # media_player.Features.SELECT_SOURCE,
-    # media_player.Features.MENU,
+    media_player.Features.PLAY_PAUSE,
+    media_player.Features.STOP,
+    media_player.Features.REWIND,
+    media_player.Features.FAST_FORWARD,
+    media_player.Features.MENU,
+    media_player.Features.COLOR_BUTTONS,
+    media_player.Features.DPAD,
+    media_player.Features.CONTEXT_MENU,
+    media_player.Features.CHANNEL_SWITCHER,
+    media_player.Features.BROWSE_MEDIA,
+    media_player.Features.PLAY_MEDIA,
 ]
 
+BUTTON_HOTKEYS: dict[str, Hotkey] = {
+    media_player.Commands.REWIND: Hotkey.REWIND,
+    media_player.Commands.FAST_FORWARD: Hotkey.FAST_FORWARD,
+    media_player.Commands.FUNCTION_RED: Hotkey.SAVE_STATE,
+    media_player.Commands.FUNCTION_GREEN: Hotkey.RESTORE_STATE,
+    media_player.Commands.FUNCTION_YELLOW: Hotkey.PREVIOUS_SLOT,
+    media_player.Commands.FUNCTION_BLUE: Hotkey.NEXT_SLOT,
+}
+"""The Remote's standard media buttons and the in-game action each one sends."""
 
-class DeviceMediaPlayer(MediaPlayerEntity):
-    """
-    Media Player entity for your device.
+BUTTON_MENU_INPUTS: dict[str, MenuInput] = {
+    media_player.Commands.CURSOR_UP: MenuInput.UP,
+    media_player.Commands.CURSOR_DOWN: MenuInput.DOWN,
+    media_player.Commands.CURSOR_LEFT: MenuInput.LEFT,
+    media_player.Commands.CURSOR_RIGHT: MenuInput.RIGHT,
+    media_player.Commands.CURSOR_ENTER: MenuInput.OK,
+    media_player.Commands.BACK: MenuInput.BACK,
+    media_player.Commands.CONTEXT_MENU: MenuInput.QUICK_MENU,
+    media_player.Commands.CHANNEL_UP: MenuInput.PAGE_UP,
+    media_player.Commands.CHANNEL_DOWN: MenuInput.PAGE_DOWN,
+}
+"""The Remote's standard media buttons and the EmulationStation key each one presses."""
 
-    This class handles all media player commands and maintains the entity state.
-    Inherits from FrameworkEntity to get automatic state updates via get_device_attributes.
-    """
 
-    def __init__(self, config_device: DeviceConfig, device_instance: device.Device):
-        """
-        Initialize the media player entity.
+class BatoceraMediaPlayer(MediaPlayerEntity):
+    """The Batocera box as a media player on the Remote."""
 
-        :param config_device: Device configuration from setup
-        :param device_instance: The device instance to control
-        """
+    def __init__(self, config_device: DeviceConfig, device_instance: BatoceraDevice):
+        """Create the entity and follow the device's updates."""
         self._device = device_instance
-        self._device_id = config_device.identifier
+        self._actions = _build_actions(device_instance)
         entity_id = create_entity_id(EntityTypes.MEDIA_PLAYER, config_device.identifier)
-
         _LOG.debug("Initializing media player entity: %s", entity_id)
 
-        # TODO: Update device_class to match your device type
-        # Available device classes: RECEIVER, SET_TOP_BOX, SPEAKER, STREAMING_BOX, TV
         super().__init__(
             entity_id,
             config_device.name,
             FEATURES,
-            attributes={
-                Attributes.STATE: device_instance.state,
-                # TODO: Add additional attributes your device supports
-                # Attributes.VOLUME: 50,
-                # Attributes.MUTED: False,
-                # Attributes.SOURCE: "",
-                # Attributes.SOURCE_LIST: [],
-            },
-            device_class=DeviceClasses.RECEIVER,
-            options={
-                # TODO: Add simple commands if your device supports them
-                # media_player.Options.SIMPLE_COMMANDS: [
-                #     member.value for member in SimpleCommands
-                # ]
-            },
+            attributes={Attributes.STATE: device_instance.state},
+            device_class=DeviceClasses.SET_TOP_BOX,
+            options={media_player.Options.SIMPLE_COMMANDS: COMMAND_NAMES},
             cmd_handler=self.handle_command,
         )
-
-        if device_instance is not None:
-            self.subscribe_to_device(device_instance)
+        self.subscribe_to_device(device_instance)
 
     async def sync_state(self) -> None:
-        """
-        Sync media player state from device to the Remote.
-
-        Called automatically on device reconnect and after every push_update().
-        Reads the current attributes from the device and pushes them to the Remote.
-        """
-        if self._device is None:
-            self.set_unavailable()
-            return
-
-        attrs = self._device.get_media_player_attributes(self._device_id)
-        if attrs is not None:
-            self.update(attrs)
+        """Push the box's current state to the Remote."""
+        self.update(self._device.get_device_attributes(self.id))
 
     async def handle_command(
         self,
@@ -115,55 +101,55 @@ class DeviceMediaPlayer(MediaPlayerEntity):
         params: dict[str, Any] | None,
         _: Any | None = None,
     ) -> ucapi.StatusCodes:
-        """
-        Handle media player commands from the remote.
-
-        This method is called by the integration API when a command is sent
-        to this media player entity.
-
-        :param _entity: The media player entity receiving the command (unused)
-        :param cmd_id: The command identifier
-        :param params: Optional command parameters
-        :return: Status code indicating success or failure
-        """
-        if self._device is None:
-            _LOG.warning("Command %s received but device is not available", cmd_id)
-            return ucapi.StatusCodes.SERVICE_UNAVAILABLE
-
-        _LOG.info("Received command: %s %s", cmd_id, params if params else "")
-
+        """Carry out a command from the Remote."""
+        _LOG.debug("Command %s %s", cmd_id, params or "")
+        if cmd_id == media_player.Commands.PLAY_MEDIA:
+            return await self._play_media(params or {})
+        action = self._actions.get(cmd_id)
+        if action is None:
+            _LOG.warning("Command %s is not supported yet", cmd_id)
+            return ucapi.StatusCodes.NOT_IMPLEMENTED
         try:
-            # TODO: Implement command handling for your device
-            match cmd_id:
-                case media_player.Commands.ON:
-                    await self._device.power_on()
+            await action()
+        except BatoceraCommandError as err:
+            _LOG.error("Command %s failed: %s", cmd_id, err)
+            return err.status
+        return ucapi.StatusCodes.OK
 
-                case media_player.Commands.OFF:
-                    await self._device.power_off()
+    async def browse(self, options: media_player.BrowseOptions) -> media_player.BrowseResults | ucapi.StatusCodes:
+        """Answer a browse request from the Remote's media browser."""
+        _LOG.debug("Browse %s, page %d", options.media_id or "root", options.paging.page)
+        return browse(self._device, options)
 
-                case media_player.Commands.TOGGLE:
-                    await self._device.power_toggle()
-
-                # TODO: Add more command handlers as needed
-                # case media_player.Commands.VOLUME_UP:
-                #     await self._device.volume_up()
-                #
-                # case media_player.Commands.VOLUME_DOWN:
-                #     await self._device.volume_down()
-                #
-                # case media_player.Commands.MUTE_TOGGLE:
-                #     await self._device.mute_toggle()
-                #
-                # case media_player.Commands.SELECT_SOURCE:
-                #     source = params.get("source") if params else None
-                #     await self._device.select_source(source)
-
-                case _:
-                    _LOG.warning("Unhandled command: %s", cmd_id)
-                    return ucapi.StatusCodes.NOT_IMPLEMENTED
-
-            return ucapi.StatusCodes.OK
-
-        except (OSError, RuntimeError) as ex:
-            _LOG.error("Error executing command %s: %s", cmd_id, ex)
+    async def _play_media(self, params: dict[str, Any]) -> ucapi.StatusCodes:
+        """Launch the game tapped in the browser."""
+        game = game_from_media_id(str(params.get("media_id", "")))
+        if game is None:
+            _LOG.warning("Cannot play %s: not a game", params.get("media_id"))
             return ucapi.StatusCodes.BAD_REQUEST
+        try:
+            await self._device.launch_game(*game)
+        except BatoceraCommandError as err:
+            _LOG.error("Launching %s failed: %s", params.get("media_id"), err)
+            return err.status
+        return ucapi.StatusCodes.OK
+
+
+def _build_actions(device: BatoceraDevice) -> dict[str, Action]:
+    """Map every command the media player answers to the device call behind it."""
+    actions = named_actions(device)
+    actions.update(
+        {
+            media_player.Commands.ON: device.power_on,
+            media_player.Commands.OFF: device.power_off,
+            media_player.Commands.TOGGLE: partial(toggle_power, device),
+            media_player.Commands.PLAY_PAUSE: device.toggle_pause,
+            media_player.Commands.STOP: device.stop_game,
+            media_player.Commands.MENU: partial(open_menu, device),
+        }
+    )
+    for command, hotkey in BUTTON_HOTKEYS.items():
+        actions[command] = partial(device.send_hotkey, hotkey)
+    for command, menu_input in BUTTON_MENU_INPUTS.items():
+        actions[command] = partial(device.send_menu_input, menu_input)
+    return actions

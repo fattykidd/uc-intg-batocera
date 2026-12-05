@@ -1,185 +1,170 @@
-# Unfolded Circle Integration Template
+# Batocera integration for Unfolded Circle Remote
 
-A template repository for creating [Unfolded Circle Remote Two/3](https://www.unfoldedcircle.com/) integration drivers using the [ucapi-framework](https://github.com/jackjpowell/ucapi-framework).
+Control a [Batocera](https://batocera.org/) retro-gaming box from an [Unfolded Circle](https://www.unfoldedcircle.com/) Remote 3 or Remote Two: see what's playing with its box art, browse and launch your games by system with covers and logos, pause, save and load states, drive EmulationStation's menus with the d-pad, and put the box to sleep or wake it.
 
-## Getting Started
+It reaches the box one of two ways:
 
-1. **Clone or use this template** to create your own integration repository
-2. **Rename the integration folder** from `intg-template` to `intg-yourdevice`
-3. **Update the following files** with your device-specific information:
-   - `driver.json` - Integration metadata (name, description, developer info)
-   - `intg-template/const.py` - Device configuration and constants
-   - `intg-template/device.py` - Device communication logic
-   - `intg-template/media_player.py` - Media player entity implementation
-   - `intg-template/setup.py` - Setup flow and configuration forms
-   - `intg-template/discover.py` - Device discovery (if applicable)
+- **With ha-batocera** (recommended if you run Home Assistant): the driver is the Remote's side of **[ha-batocera](https://github.com/vjt/ha-batocera) by vjt**. His small helper on the box publishes its state, game catalog and covers over MQTT, and the driver reads them.
+- **SSH only**, for boxes without Home Assistant: the driver logs in to the box and asks EmulationStation's own web API directly. Nothing to install on the box.
 
-## Project Structure
+Much of this follows vjt's work, in both modes: see [Credits](#credits).
+
+> Not made or supported by Unfolded Circle or the Batocera project.
+
+## Features
+
+- **Media player**: off, idle, playing or paused, with the game's title, system and box art.
+- **Game browser**: favourites, recently played, then every system with its logo and game count; folders as EmulationStation shows them; covers on every game. Tap a game to launch it, even while the box is asleep: it is woken first.
+- **Power**: Wake-on-LAN to turn on; shut down, or sleep (over SSH) to turn off.
+- **In-game controls**: pause, stop, emulator menu, save and load state, save slots, reset, rewind, fast forward, insert coin, screenshot, next disc, bezels.
+- **Menu navigation**: the d-pad, OK, back, main menu and quick menu drive EmulationStation, with no need to open its web access to the network.
+- **Remote entity**: every command ready on the Remote's buttons and on two on-screen pages, usable without building an activity.
+- **Sensors**: game, system, session start and playtime today.
+
+## How it works
+
+**With ha-batocera:**
 
 ```
-├── driver.json              # Integration metadata and configuration
-├── intg-template/           # Main integration code (rename this folder)
-│   ├── const.py             # Constants and device configuration dataclass
-│   ├── device.py            # Device communication and state management
-│   ├── discover.py          # Network device discovery
-│   ├── driver.py            # Main entry point
-│   ├── media_player.py      # Media player entity
-│   └── setup.py             # Setup flow and user configuration
-├── config/                  # Runtime configuration storage
-├── Dockerfile               # Container build configuration
-├── pyproject.toml           # Python dependencies and tool groups
-└── uv.lock                  # Preferred dependency baseline
+Remote ──(Integration API)── this driver ──(MQTT)── broker ──(MQTT)── ha-batocera helper on the box
+   └──────(cover and logo links)──┘   └──(SSH: sleep, hotkeys, menu keys)──────────────────┘
 ```
 
-## Development
+- Everything about the box comes from the helper's retained MQTT topics, so the browser works even while the box sleeps.
+- SSH is optional. It is needed for sleep, the in-game hotkeys and menu navigation. Pause, stop, shutdown, browsing and launching work over MQTT alone.
 
-### Prerequisites
+**SSH only:**
 
-- Python 3.14 for development and builds (the application declares Python 3.11+)
-- [uv](https://docs.astral.sh/uv/getting-started/installation/) (latest; CI and Docker also use latest)
-- Docker (optional, for containerized deployment)
-
-### Local Development
-
-1. Install runtime and development dependencies:
-   ```bash
-   uv sync
-   ```
-
-2. Enable the tag version check once per clone:
-   ```bash
-   bash setup.sh
-   ```
-
-3. Run the integration:
-   ```bash
-   uv run python intg-template/driver.py
-   ```
-
-Declare runtime dependencies with `uv add LIBRARY` and development tools with
-`uv add --dev TOOL`. Commit both `pyproject.toml` and `uv.lock`. Build tools live in
-the separate `build` group. See [code guidelines](docs/code_guidelines.md) for lint commands.
-
-`uv sync`, `uv run`, and `uv lock` automatically refresh stale lockfile metadata,
-including version-only changes. Existing compatible pins remain preferred; use
-`uv lock --upgrade-package PACKAGE` for deliberate upgrades. CI and Docker may
-refresh their own lockfile copies without committing them back. Keep the committed
-lockfile current to reduce differences between separately resolved builds.
-
-The existing development container and Core Simulator can be started with:
-
-```bash
-docker compose -f dev/docker-compose.yml up --build
+```
+Remote ──(Integration API)── this driver ──(SSH)── box: curl to EmulationStation on localhost:1234
+   └──────(cover and logo links)──┘
 ```
 
-It retains nodemon reload and the `/app` source mount; dependencies are installed
-at image build time in `/opt/venv` outside that mount. Rebuild after dependency
-changes. Update `.python-version` and both existing Docker base images together
-when changing Python versions.
+- The driver checks the running game every 2 seconds and reads the game lists after each game and every 15 minutes. EmulationStation only answers the box itself, so its web access stays closed to the network.
+- The game list is kept from the last time the box was on, so you can browse and launch while it sleeps.
+- Paused is tracked by the driver, since EmulationStation can't report it; if you pause with a controller, the Remote won't know.
 
-### Environment Variables
+**Both:** the driver runs a small web server for covers and logos, since the Remote loads pictures from links. Covers are fetched from the box once and cached on disk.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `UC_LOG_LEVEL` | Logging level (DEBUG, INFO, WARNING, ERROR) | `DEBUG` |
-| `UC_CONFIG_HOME` | Configuration directory path | `/config` |
-| `UC_INTEGRATION_INTERFACE` | Network interface to bind | `0.0.0.0` |
-| `UC_INTEGRATION_HTTP_PORT` | HTTP port for the integration | `9090` |
-| `UC_DISABLE_MDNS_PUBLISH` | Disable mDNS advertisement | `false` |
+## Requirements
 
-## Deployment
+- **With ha-batocera:** the [ha-batocera](https://github.com/vjt/ha-batocera) integration in Home Assistant with your box added (it installs the helper over SSH), and the **MQTT broker** it uses (for example Home Assistant's Mosquitto add-on), with a login for this driver.
+- **SSH only:** the box's IP address and root password (`linux` by default). A fixed IP address for the box (a DHCP reservation) is best.
+- Wake-on-LAN enabled on the box's network card, for power on.
+- Docker on a machine on the same network as the Remote and the box.
 
-### Install on Remote
+## Installation
 
-1. Build the integration package (tar.gz file)
-2. Upload via the Remote's web configurator under Integrations
-3. Configure your device through the setup wizard
+### 1. A broker login (with ha-batocera only)
 
-### Releases
+Skip this for SSH only. In Home Assistant: **Settings → Add-ons → Mosquitto broker → Configuration → Logins**, add:
 
-Update `driver.json`, `[project].version` in `pyproject.toml`, and `CHANGELOG.md`
-(with a `## vX.Y.Z` heading, optionally followed by a date), then run `uv lock` and commit the changes. Push a
-`vX.Y.Z` tag at that commit, or run **Build & Release** manually with `X.Y.Z`
-(without `v`) on the matching commit. The hook checks the tagged commit, and CI
-checks the checked-out release metadata. No release-please workflow is used.
-
-The workflow builds natively on `ubuntu-22.04-arm` (glibc 2.35) with Python 3.14:
-
-```bash
-uv run --no-dev --group build pyinstaller --clean --onedir \
-  --name intg-your_device_driver --collect-all zeroconf intg-template/driver.py
+```yaml
+- username: uc-batocera
+  password: "a-long-random-password"
 ```
 
-It packages `uc-intg-<driver_id>-<version>-aarch64.tar.gz` with `driver.json` and
-`bin/driver` plus `bin/_internal/` directly at the archive root. The installer hash
-file uses `sha256  <digest>  <archive>`. Docker builds for `linux/amd64` and
-`linux/arm64` run concurrently, publishing to the existing GHCR destination with
-`latest` and `vX.Y.Z` tags for both tag and manual releases. The public, non-draft,
-non-prerelease GitHub release waits for both builds and uses that version's changelog.
+Save and restart the add-on.
 
-uv intentionally tracks the latest release in CI and Docker; independently started
-builds may therefore use different tool versions. The lockfile remains committed.
-Before accepting a release, run ARM64 CI, inspect the interpreter, bootloader and
-native libraries against the glibc baseline, verify both Docker architectures, and
-test on a device with glibc 2.38. A local x86_64 build does not establish device compatibility.
+### 2. Run the driver
 
-### Docker
-
-```bash
-docker run -d \
-  --name=uc-intg-yourdevice \
-  --network host \
-  -v $(pwd)/config:/config \
-  --restart unless-stopped \
-  ghcr.io/yourusername/uc-intg-yourdevice:latest
-```
-
-### Docker Compose
+`docker-compose.yml`:
 
 ```yaml
 services:
-  uc-intg-yourdevice:
-    image: ghcr.io/yourusername/uc-intg-yourdevice:latest
-    container_name: uc-intg-yourdevice
+  uc-intg-batocera:
+    image: ghcr.io/fattykidd/uc-intg-batocera:latest
+    container_name: uc-intg-batocera
+    restart: unless-stopped
     network_mode: host
     volumes:
-      - ./config:/config
-    restart: unless-stopped
+      - ./data:/data
+    environment:
+      - UC_CONFIG_HOME=/data
+      - UC_INTEGRATION_INTERFACE=0.0.0.0
+      - UC_INTEGRATION_HTTP_PORT=9081
+      - UC_DISABLE_MDNS_PUBLISH=false
+      - COVER_HTTP_PORT=9082
+      - TZ=America/Regina
 ```
 
-## Customization Guide
+| Setting | Why |
+|---|---|
+| `network_mode: host` | Wake-on-LAN is a network broadcast, which needs the host's network |
+| `./data:/data` | Keeps the setup, the cover cache, today's playtime and the box's network card for waking it |
+| `UC_INTEGRATION_HTTP_PORT` | The port the Remote connects to |
+| `COVER_HTTP_PORT` | The port the Remote loads covers and logos from |
+| `TZ` | Your time zone, so "playtime today" starts at your midnight |
+| `COVER_HTTP_HOST` (optional) | This machine's IP address, if covers do not show; it is normally found by itself |
 
-### Adding Entity Types
+### 3. Add it on the Remote
 
-The template includes a Media Player entity. To add additional entity types:
+In the Remote's web configurator, add the integration and fill in:
 
-1. Create a new entity file (e.g., `light.py`, `switch.py`, `climate.py`)
-2. Import and add the entity class to `driver.py`:
-   ```python
-   driver = BaseIntegrationDriver(
-       device_class=Device, entity_classes=[DeviceMediaPlayer, DeviceLight]
-   )
-   ```
+| Field | With ha-batocera | SSH only |
+|---|---|---|
+| Connect through | ha-batocera and MQTT | SSH only |
+| Broker address, port | Your broker, usually port 1883 | Leave empty |
+| Broker user name, password | The login from step 1 | Leave empty |
+| Box device name | `device=` in `/userdata/system/ha-batocera/ha-batocera.conf` on the box; `batocera` by default | Any name, to tell boxes apart |
+| Topic prefix | `batocera`, unless changed on the box | Leave as is |
+| Box address | The box's IP address (optional) | The box's IP address |
+| SSH user name, password | `root` and the root password, `linux` by default (optional) | `root` and the root password |
+| Power button turns the box | Off (shut down) or to sleep (needs SSH) | Off or to sleep |
 
-### Implementing Device Communication
+Setup checks everything before saving: with ha-batocera, the broker login, that the helper has published your box, and the SSH login when given; with SSH only, the SSH login and that EmulationStation answers. For SSH only, have the box on during setup, then wait a few seconds for its games to load.
 
-In `device.py`, implement the communication methods for your device:
+## Buttons
 
-1. `connect()` - Establish connection to the device
-2. `disconnect()` - Clean up connection
-3. `verify_connection()` - Check device availability and get current state
-4. Device-specific methods (power control, volume, etc.)
+### Media player
 
-### Customizing the Setup Flow
+| Remote | In a game | In EmulationStation |
+|---|---|---|
+| Play/pause, tapping the cover | Pause / resume | |
+| Stop | Quit the game cleanly | |
+| Menu | Emulator menu | Main menu |
+| D-pad, OK, back | | Navigate |
+| Context menu | | Quick menu |
+| Rewind / fast forward | Rewind / fast forward | |
+| Red / green | Save state / load state | |
+| Yellow / blue | Previous / next save slot | |
+| Channel up / down | | Page up / down |
 
-In `setup.py`, modify the `_MANUAL_INPUT_SCHEMA` to add fields for your device's configuration (IP, port, credentials, etc.).
+### Remote entity
 
-## Resources
+The same, plus Power (on/off), Previous/Next (rewind/fast forward) and Record (screenshot), and two on-screen pages: **Game** and **Menus**.
 
-- [UC Integration Python Library](https://github.com/aitatoi/integration-python-library)
-- [UCAPI Framework](https://github.com/jackjpowell/ucapi-framework)
-- [Unfolded Circle Developer Documentation](https://github.com/unfoldedcircle/core-api)
+### Simple commands
 
-## License
+For any button in an activity: `PAUSE`, `EMULATOR_MENU`, `RESET`, `SAVE_STATE`, `LOAD_STATE`, `NEXT_SLOT`, `PREVIOUS_SLOT`, `REWIND`, `FAST_FORWARD`, `INSERT_COIN`, `SCREENSHOT`, `NEXT_DISC`, `TOGGLE_BEZELS`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `OK`, `BACK`, `MAIN_MENU`, `QUICK_MENU`, `PAGE_UP`, `PAGE_DOWN`, `STOP_GAME`, `MENU`.
 
-Mozilla Public License Version 2.0 - see [LICENSE](LICENSE) for details.
+## Notes
+
+- **OK and back** follow Batocera's default layout (OK is `b`, back is `a`). If you switch A/B in Batocera, change `MenuInput.OK` and `MenuInput.BACK` in `const.py`.
+- **Sleep** writes everything to disk before suspending, so a box that loses power while asleep starts up as cleanly as after a shutdown.
+- **Home Assistant's lock**: while ha-batocera's lock is on, launches are refused and the driver logs why.
+- **Switching modes**: an SSH-only box and an ha-batocera box are separate devices on the Remote. To switch, add the box again with the other choice and remove the old one.
+- **Logos** drawn with text in a theme may come out blank, as the image has no fonts.
+
+## Credits
+
+This driver stands on other people's work, with thanks:
+
+| Project | Author | Licence | Used for |
+|---|---|---|---|
+| [ha-batocera](https://github.com/vjt/ha-batocera) | vjt (Marcello Barnaba) | MIT | The helper on the box and its MQTT protocol; in SSH-only mode, how a game is stopped and the box shut down safely |
+| [ucapi-framework](https://github.com/JackJPowell/ucapi-framework) and [uc-intg-template](https://github.com/JackJPowell/uc-intg-template) | Jack Powell | MPL-2.0 (template) | The driver's foundation and layout |
+| [uc-intg-psn](https://github.com/JackJPowell/uc-intg-psn) | Jack Powell | | The model for the remote entity and the game browser |
+| [integration-python-library](https://github.com/unfoldedcircle/integration-python-library) (ucapi) | Unfolded Circle | MPL-2.0 | The Integration API, and the arrow icons from its example driver |
+| [Batocera](https://batocera.org/) | The Batocera team | | EmulationStation's web API and `hotkeygen`: menu keys, in-game controls, and everything about the box in SSH-only mode |
+| [aiomqtt](https://github.com/empicano/aiomqtt) | empicano and contributors | BSD-3-Clause | MQTT |
+| [AsyncSSH](https://github.com/ronf/asyncssh) | Ron Frederick | EPL-2.0 or GPL-2.0+ | SSH |
+| [aiohttp](https://github.com/aio-libs/aiohttp) | aio-libs | Apache-2.0 | The cover server |
+| [resvg-py](https://github.com/baseplate-admin/resvg-py) | baseplate-admin | MIT | Drawing SVG logos |
+| [Pillow](https://github.com/python-pillow/Pillow) | Jeffrey A. Clark and contributors | MIT-CMU | Logo tiles |
+
+Built with help from Claude (Anthropic).
+
+## Licence
+
+[Mozilla Public License 2.0](LICENSE), like the integration template it started from.

@@ -23,7 +23,7 @@ ENV UC_INTEGRATION_HTTP_PORT="9090"
 ENV UC_CONFIG_HOME="/config"
 
 # TODO: Update the image source URL
-LABEL org.opencontainers.image.source="https://github.com/yourusername/uc-intg-yourdevice"
+LABEL org.opencontainers.image.source="https://github.com/fattykidd/uc-intg-batocera"
 
 # TODO: Update the path if you rename the intg-template folder
-CMD ["python3", "-u", "intg-template/driver.py"]
+CMD ["python3", "-u", "intg-batocera/driver.py"]
