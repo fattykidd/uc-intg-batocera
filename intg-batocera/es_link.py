@@ -46,12 +46,25 @@ CATALOG_REFRESH_SECONDS = 15 * 60
 MISSED_POLLS_ALLOWED = 3
 """Failed polls in a row before the box counts as gone (asleep, off or rebooting)."""
 
-STOP_COMMAND = "batocera-es-swissknife --emukill >/dev/null 2>&1; /etc/init.d/S90hotkeygen restart >/dev/null 2>&1"
+STOP_COMMAND = (
+    "batocera-es-swissknife --emukill >/dev/null 2>&1; "
+    'for service in /etc/init.d/S*hotkeygen; do [ -x "$service" ] && "$service" restart >/dev/null 2>&1; done; '
+    "true"
+)
 """
 Quit the game the way the hotkey does (saves written), forcing it only if it hangs.
 
 Restarting hotkeygen afterwards is vjt's fix: emukill quits through hotkeygen,
-which can leave the exit keys held, and the next game would close at once.
+which can leave the exit keys held, and the next game would close at once. Its
+start-up script's number differs between Batocera versions, so it is found by
+name; a box without one still stops the game, and the command still succeeds.
+"""
+
+COVER_MEDIA = ("boxart", "thumbnail", "image")
+"""
+Which of a game's scraped pictures to show, best first: the box art (in its own
+field on newer Batocera, otherwise usually the thumbnail), then the main image,
+which many scrapers fill with a screenshot or title screen.
 """
 
 SHUTDOWN_SCRIPT = (
@@ -162,9 +175,11 @@ class EsLink(BoxLink):
         self.device.status.paused = not self.device.status.paused
 
     async def fetch_cover(self, system: str, game_id: str) -> bytes | None:
-        """Read a game's cover image from EmulationStation."""
+        """Read a game's box art from EmulationStation, or its main image when it has none."""
+        urls = [shlex.quote(f"{ES_URL}/systems/{system}/games/{game_id}/media/{media}") for media in COVER_MEDIA]
+        command = " || ".join(f"curl -s -f -m 10 {url}" for url in urls) + " || true"
         try:
-            return await self._es_bytes(f"/systems/{system}/games/{game_id}/media/image")
+            return await self.device.run_on_box_bytes(command)
         except BatoceraCommandError as err:
             _LOG.debug("[%s] Cover for %s/%s not available now: %s", self.device.log_id, system, game_id, err)
             return None
@@ -352,7 +367,7 @@ def _game_from_es(system: str, row: dict[str, Any], root: str) -> Game | None:
         genre=str(row.get("genre", "")),
         folder="" if folder == "." else folder,
         favourite=row.get("favorite") == "true",
-        has_cover="image" in row,
+        has_cover=any(media in row for media in COVER_MEDIA),
         last_played=str(row.get("lastplayed", "")),
         path=path,
     )

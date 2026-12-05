@@ -162,13 +162,12 @@ class CoverServer:
         if path.is_file():
             return _jpeg(await asyncio.to_thread(path.read_bytes))
 
-        image = await self._fetch_once(key)
+        image = await self._fetch_once(key, path)
         if image is None:
             raise web.HTTPServiceUnavailable()
         if not image:
             self._no_cover.add(key)
             raise web.HTTPNotFound()
-        await asyncio.to_thread(_write_file, path, image)
         return _jpeg(image)
 
     async def _handle_logo(self, request: web.Request) -> web.Response:
@@ -182,20 +181,23 @@ class CoverServer:
             headers={"Cache-Control": f"public, max-age={CACHE_SECONDS}"},
         )
 
-    async def _fetch_once(self, key: tuple[str, str, str]) -> bytes | None:
-        """Ask the box for a cover, sharing one request between Remotes asking at once."""
+    async def _fetch_once(self, key: tuple[str, str, str], path: Path) -> bytes | None:
+        """Ask the box for a cover, sharing one request (and one cache write) between requests at once."""
         task = self._in_flight.get(key)
         if task is None:
-            task = asyncio.create_task(self._fetch(key))
+            task = asyncio.create_task(self._fetch(key, path))
             self._in_flight[key] = task
             task.add_done_callback(lambda _: self._in_flight.pop(key, None))
         return await asyncio.shield(task)
 
-    async def _fetch(self, key: tuple[str, str, str]) -> bytes | None:
-        """Ask the box for a cover, a few at a time."""
+    async def _fetch(self, key: tuple[str, str, str], path: Path) -> bytes | None:
+        """Ask the box for a cover, a few at a time, and keep it on disk."""
         box_id, system, game_id = key
         async with self._fetch_slots:
-            return await self._fetchers[box_id](system, game_id)
+            image = await self._fetchers[box_id](system, game_id)
+        if image:
+            await asyncio.to_thread(_write_file, path, image)
+        return image
 
 
 def _jpeg(image: bytes) -> web.Response:
