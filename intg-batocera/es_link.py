@@ -96,6 +96,7 @@ class EsLink(BoxLink):
         self._network_file = Path(os.getenv("UC_CONFIG_HOME", ".")) / "network" / f"{device.identifier}.json"
         self._catalog_due = 0.0
         self._logos_loaded: set[str] = set()
+        self._going_down = asyncio.Event()
         device.status.network = self._load_network()
 
     # =========================================================================
@@ -108,6 +109,7 @@ class EsLink(BoxLink):
         status = self.device.status
         status.availability = Availability.ONLINE
         status.state = BoxState.IDLE
+        self._going_down.clear()
         self._catalog_due = 0.0
         await self._read_network()
         _LOG.info("[%s] Reached EmulationStation on %s over SSH", self.device.log_id, self.device.config.box_host)
@@ -115,9 +117,9 @@ class EsLink(BoxLink):
         return self
 
     async def run(self) -> None:
-        """Poll the running game, and refresh the catalog when due, until the box stops answering."""
+        """Poll the running game, and refresh the catalog when due, until the box stops answering or goes down."""
         missed = 0
-        while True:
+        while not self._going_down.is_set():
             try:
                 running = _json(await self._es_text("/runningGame"))
                 missed = 0
@@ -125,14 +127,27 @@ class EsLink(BoxLink):
                 missed += 1
                 if missed >= MISSED_POLLS_ALLOWED:
                     raise ConnectionError(f"EmulationStation stopped answering: {err}") from err
-                await asyncio.sleep(POLL_SECONDS)
+                await self._wait_for_next_poll()
                 continue
 
             self._apply_running(running if isinstance(running, dict) and "msg" not in running else None)
             if time.monotonic() >= self._catalog_due:
                 self._catalog_due = time.monotonic() + CATALOG_REFRESH_SECONDS
                 self.device.run_in_background(self._refresh_catalog())
-            await asyncio.sleep(POLL_SECONDS)
+            await self._wait_for_next_poll()
+        _LOG.info("[%s] Box is going down; waiting for it to come back", self.device.log_id)
+
+    def going_down(self) -> None:
+        """Stop polling a box that was just told to sleep or shut down, and show it as off now."""
+        self._going_down.set()
+        super().going_down()
+
+    async def _wait_for_next_poll(self) -> None:
+        """Wait until the next poll is due, waking early if the box is told to go down."""
+        try:
+            await asyncio.wait_for(self._going_down.wait(), POLL_SECONDS)
+        except TimeoutError:
+            pass
 
     async def close(self) -> None:
         """

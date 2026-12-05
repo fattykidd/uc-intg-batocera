@@ -184,10 +184,12 @@ class BatoceraDevice(PersistentConnectionDevice):
             if self._config.ssh_enabled:
                 await self.run_on_box(SLEEP_COMMAND)
                 await self._shell.close()
+                self._link.going_down()
                 _LOG.info("[%s] Box is going to sleep", self.log_id)
                 return
             _LOG.warning("[%s] Sleep needs SSH, which is not set up: shutting down instead", self.log_id)
         await self._link.shutdown()
+        self._link.going_down()
         _LOG.info("[%s] Box is shutting down", self.log_id)
 
     async def stop_game(self) -> None:

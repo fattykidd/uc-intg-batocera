@@ -13,6 +13,8 @@ hands a link only the job of filling it in and carrying out box commands.
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+from const import Availability
+
 if TYPE_CHECKING:
     from catalog import Game
     from device import BatoceraDevice
@@ -56,6 +58,11 @@ class BoxLink(ABC):
     @abstractmethod
     async def toggle_pause(self) -> None:
         """Pause or resume the running game, updating the device's paused status."""
+
+    def going_down(self) -> None:
+        """Show the box as off straight away, as it was just told to sleep or shut down."""
+        self.device.status.availability = Availability.OFFLINE
+        self.device.push_update()
 
     @abstractmethod
     async def fetch_cover(self, system: str, game_id: str) -> bytes | None:
